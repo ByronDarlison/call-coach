@@ -31,7 +31,8 @@ DUE = re.compile(
 )
 COMMITMENT = re.compile(
     r"\b(I|we)(?:['’]ll|\s+will|\s+am\s+going\s+to|\s+are\s+going\s+to)\s+"
-    r"((?!(?:not|never|try|maybe|probably|possibly|consider|see if|look into whether)\b)[^.!?;]{5,350})", re.I
+    r"((?!(?:not|never|try|maybe|probably|possibly|consider|see if|look into whether)\b)"
+    r"(?:(?<=\d)\.(?=\d)|[^.!?;]){5,350})", re.I
 )
 DELIVERY = re.compile(r"\b(?:I|we)(?:['’]ve|\s+have)?\s+(?:sent|submitted|uploaded|delivered|shared)\b", re.I)
 
@@ -195,6 +196,8 @@ class Sheet:
             if row and ident not in prior:
                 raise ValueError("A new action already uses this identifier.")
             source = f"Call Coach {review['date']} ({review['call_id']})"
+            if "line" in change:
+                source += f", transcript line {change['line'] + 1}"
             if row and row["source"]:
                 source = f"{row['source']} · {source}"
             label = safe(change["text"])
@@ -368,6 +371,61 @@ def save_review(review: dict) -> None:
     store.write_atomic(review_file(review["call_id"]), json.dumps(review, ensure_ascii=False, indent=2))
 
 
+def review_lines(call_id: str) -> dict[int, dict]:
+    """Use the saved transcript for evidence, including after the next call starts."""
+    results = store.call_dir(call_id) / "results.json"
+    if not results.is_file():
+        raise ValueError("This call must be saved before reviewing its actions.")
+    record = json.loads(results.read_text())
+    return {
+        line["id"]: {key: line.get(key) for key in ("id", "clock", "speaker", "text")}
+        for line in record.get("lines", [])
+        if type(line.get("id")) is int and isinstance(line.get("text"), str) and line["text"].strip()
+        and not line.get("failed") and not line.get("suspect")
+    }
+
+
+def named_owner(value) -> bool:
+    return bool(short(value)) and short(value).casefold() not in {
+        "?", "i", "we", "you", "them", "tbd", "unknown", "unassigned", "none", "n/a",
+    }
+
+
+def edit_review(call_id: str, body: dict) -> None:
+    review = read_review(call_id)
+    if review["status"] != "pending":
+        raise ValueError("This review is already closed.")
+    ident = body.get("id")
+    items = review["candidates"]
+    item = next((a for a in items if a["id"] == ident), None)
+    prior = next((a for a in review["prior"] if a["id"] == ident), None)
+    if body.get("remove"):
+        if not item or item["decision"] != "kept":
+            raise ValueError("Choose an agreed action to remove.")
+        item["decision"] = "dismissed"
+    else:
+        if ident is not None and not (item or prior):
+            raise ValueError("Choose an action from this call.")
+        if not item and sum(a["decision"] == "kept" for a in items) >= 100:
+            raise ValueError("The review already has 100 agreed actions.")
+        line = body.get("line")
+        if type(line) is not int or line not in review_lines(call_id):
+            raise ValueError("Choose a transcript line from this saved call.")
+        change = normalize_action({**body, "id": ident or action_id(os.urandom(24).hex())}, final=True)
+        if not named_owner(change["owner"]):
+            raise ValueError("Enter the name of the person or team who owns this action.")
+        revised = dict(change, line=line, decision="kept", kind="update" if prior else "new")
+        if prior:
+            revised["base"] = prior["base"]
+        if item:
+            item.update(revised)
+        else:
+            items.append(revised)
+    review.pop("plan", None)
+    review.pop("approval_started", None)
+    save_review(review)
+
+
 def improvement_findings(record: dict, context: dict) -> list[dict]:
     findings = []
     missing = [str(line["id"] + 1) for line in record.get("lines", []) if line.get("failed")]
@@ -422,31 +480,13 @@ def log_findings(call_id: str, findings: list[dict]) -> None:
     store.write_atomic(path, json.dumps(log, ensure_ascii=False, indent=2))
 
 
-def recap_text(record: dict) -> str:
-    lines = record.get("lines", [])
-    by_id = {line["id"]: line for line in lines}
-    facts = []
-    for question in record.get("questions", []):
-        lines_used = [by_id.get(i) for i in question.get("decision_lines", [])]
-        answer = next((line for line in reversed(lines_used)
-                       if line and line["speaker"] == "Them" and not line.get("suspect") and not line.get("failed")), None)
-        if answer:
-            facts.append(f"{short(question['text'], 90)} {short(answer['text'], 115)}")
-        if len(facts) == 4:
-            break
-    if not facts:
-        facts = [short(line["text"], 140) for line in lines if line["speaker"] == "Them"
-                 and not line.get("suspect") and not line.get("failed") and len(line["text"].split()) >= 8][:3]
-    return short(" ".join(facts), 800) or f"{short(record.get('title') or 'Call Coach session', 180)}. Review the agreed actions below."
-
-
 def prepare_review(record: dict) -> None:
     call_id = record["call_id"]
     if review_file(call_id).is_file():
         return
     context = record.get("action_context") or new_context()
     review = {**context, "call_id": call_id, "date": record["started"][:10],
-              "title": record["title"], "recap": recap_text(record), "status": "pending",
+              "title": record["title"], "recap": "", "status": "pending",
               "findings": improvement_findings(record, context)}
     save_review(review)
 
@@ -457,21 +497,29 @@ def preview(call_id: str, recap: str, raw_actions) -> dict:
         raise ValueError("This review is already closed.")
     if not review["client"]:
         raise ValueError("This call has no client file.")
-    recap = short(recap, 800)
-    if not recap:
-        raise ValueError("Add a short session recap before filing.")
     if not isinstance(raw_actions, list) or len(raw_actions) > 100:
         raise ValueError("Select up to 100 actions in the review.")
-    actions = [normalize_action(row, final=True) for row in raw_actions]
-    if len({row["id"] for row in actions}) != len(actions):
+    ids = [row.get("id") if isinstance(row, dict) else row for row in raw_actions]
+    if any(not isinstance(ident, str) for ident in ids) or len(set(ids)) != len(ids):
         raise ValueError("An action appears more than once in the review.")
-    allowed = {a["id"] for a in review["candidates"] + review["prior"]}
-    if any(row["id"] not in allowed for row in actions):
-        raise ValueError("This action is not part of the saved call.")
+    agreed = {a["id"]: a for a in review["candidates"] if a["decision"] == "kept"}
+    if set(ids) != set(agreed):
+        raise ValueError("Review every agreed action before previewing the file.")
+    actions = []
+    lines = review_lines(call_id)
+    for ident in ids:
+        item = agreed[ident]
+        line = item.get("line")
+        if not named_owner(item["owner"]) or type(line) is not int or line not in lines:
+            raise ValueError("Give every agreed action a named owner and a transcript line.")
+        actions.append(dict(normalize_action(item, final=True), line=line))
+    recap = short(recap, 800) or short(" ".join(f"{a['owner']}: {a['text']}" for a in actions), 800)
+    recap = recap or "No agreed actions recorded."
     sheet = Sheet.read(review["client"])
     changed = sheet.with_review(review, recap, actions)
     plan = {"before": digest(sheet.text), "after": digest(changed), "recap": recap, "actions": actions,
-            "destination": str(sheet.path), "call_id": call_id}
+            "destination": str(sheet.path), "call_id": call_id,
+            "evidence": {str(a["line"]): digest(json.dumps(lines[a["line"]], sort_keys=True)) for a in actions}}
     plan["id"] = digest(json.dumps(plan, sort_keys=True))
     review["plan"] = plan
     review.pop("approval_started", None)
@@ -513,6 +561,13 @@ def approve(call_id: str, plan_id: str) -> dict:
     current = digest(sheet.text)
     already_written = review.get("approval_started") == plan_id and filed_marker(call_id) in sheet.text
     if not already_written:
+        lines = review_lines(call_id)
+        evidence = plan.get("evidence")
+        if evidence is None or any(
+            int(line) not in lines or digest(json.dumps(lines[int(line)], sort_keys=True)) != expected
+            for line, expected in evidence.items()
+        ):
+            raise ValueError("The transcript evidence changed. Review the file changes again.")
         if current != plan["before"]:
             raise ValueError("The client file changed. Refresh the proposal and review it again.")
         changed = sheet.with_review(review, plan["recap"], plan["actions"])

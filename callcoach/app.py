@@ -1657,11 +1657,21 @@ def load_owner_review(call_id: str) -> dict:
     review = closeout.read_review(call_id)
     closeout.log_findings(call_id, review["findings"])
     plan = review.get("plan")
+    by_id = {a["id"]: a for a in review["candidates"]}
+    actions = plan["actions"] if review["status"] == "filed" and plan else [
+        a for a in review["candidates"] if a["decision"] == "kept"
+    ]
+    lines = closeout.review_lines(call_id) if actions else {}
+    described = []
+    for action in actions:
+        line = action.get("line", by_id.get(action["id"], {}).get("line"))
+        source = lines.get(line) if type(line) is int else None
+        described.append(dict(action, line=line, source=source,
+                              needs_details=not source or not closeout.named_owner(action["owner"])))
     return {
-        **{k: v for k, v in review.items() if k != "plan"},
+        **{k: v for k, v in review.items() if k not in ("plan", "candidates", "approval_started")},
         "destination": plan["destination"] if review["status"] == "filed" and plan else None,
-        "reviewed_actions": plan["actions"] if plan else None,
-        "reviewed_recap": plan["recap"] if plan else None,
+        "actions": described,
     }
 
 
@@ -1677,6 +1687,23 @@ async def api_action_review(request: Request) -> Response:
         return load_owner_review(str(call_id))
 
     return await closeout_response(request, review, write=True)
+
+
+@mcp.custom_route("/api/actions/review-edit", methods=["POST"])
+async def api_action_review_edit(request: Request) -> Response:
+    def edit(body):
+        call_id = str(body.get("call_id", ""))
+        closeout.edit_review(call_id, body)
+        return load_owner_review(call_id)
+
+    return await closeout_response(request, edit, write=True)
+
+
+@mcp.custom_route("/api/actions/review-lines", methods=["POST"])
+async def api_action_review_lines(request: Request) -> Response:
+    return await closeout_response(
+        request, lambda b: list(closeout.review_lines(str(b.get("call_id", ""))).values()), write=True
+    )
 
 
 @mcp.custom_route("/api/actions/preview", methods=["POST"])

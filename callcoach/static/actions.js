@@ -203,33 +203,133 @@
     $("file-proposal").hidden = true;
   }
 
-  function reviewRow(action, enabled, approved) {
+  function sourceLabel(line) {
+    return ["Line " + (line.id + 1), line.clock, line.speaker].filter(Boolean).join(" · ");
+  }
+
+  async function saveReviewAction(callId, change) {
+    clearPlan();
+    const version = requestVersion;
+    const response = await post("/api/actions/review-edit", {call_id: callId, ...change});
+    if (requestVersion !== version || review?.call_id !== callId) return false;
+    if (response.ok) displayReview(response.result);
+    else setReviewStatus(response.error, true);
+    return response.ok;
+  }
+
+  function reviewRow(action, editable) {
     const row = el("li", "action-row");
     row.dataset.id = action.id;
-    const checked = el("input");
-    checked.type = "checkbox";
-    checked.checked = approved;
-    checked.disabled = !enabled;
-    const label = el("label", "", "Include");
-    label.prepend(checked);
-    const text = field("Action", action.text, "text", "action-text");
-    const owner = field("Owner", action.owner);
-    const due = field("Due", action.due, "date");
-    const status = el("select");
-    for (const [key, name] of Object.entries(statusNames)) status.append(new Option(name, key, false, key === action.status));
-    status.setAttribute("aria-label", "Action status");
-    const bar = el("div", "action-controls");
-    bar.append(label, text.wrap, owner.wrap, due.wrap, status);
-    for (const value of [text.input, owner.input, due.input, status]) value.disabled = !enabled || !approved;
-    checked.onchange = () => {
-      for (const value of [text.input, owner.input, due.input, status]) value.disabled = !checked.checked;
-    };
-    row.append(bar);
-    if (action.kind === "update") {
-      const previous = review.prior.find((item) => item.id === action.id);
-      if (previous) row.append(el("p", "action-note", "Previously: " + actionDescription(previous)));
+    row.append(el("strong", "review-action-title", action.text),
+      el("p", "action-note", "Owner: " + (action.owner || "Choose an owner")));
+    if (action.source) {
+      const source = action.source;
+      const citation = el(source.text.length > 220 ? "details" : "div", "review-source");
+      citation.append(el(source.text.length > 220 ? "summary" : "div", "", sourceLabel(source)),
+        el("blockquote", "", source.text));
+      row.append(citation);
+    } else {
+      row.append(el("p", "action-note", "Transcript line unavailable."));
+    }
+    if (editable) {
+      const callId = review.call_id;
+      const controls = el("div", "action-controls");
+      controls.append(liveButton("Edit", () => editSavedAction(action)),
+        liveButton("Remove", () => saveReviewAction(callId, {id: action.id, remove: true})));
+      row.append(controls);
     }
     return row;
+  }
+
+  async function editSavedAction(action) {
+    const callId = review.call_id;
+    const version = ++requestVersion;
+    const editor = $("review-editor");
+    clearPlan();
+    editor.hidden = false;
+    $("make-preview").disabled = true;
+    $("add-review-action").disabled = true;
+    editor.replaceChildren(el("p", "action-note", "Loading transcript lines…"));
+    const response = await post("/api/actions/review-lines", {call_id: callId});
+    if (requestVersion !== version || review?.call_id !== callId) return;
+    if (!response.ok) {
+      displayReview(review);
+      setReviewStatus(response.error, true);
+      return;
+    }
+    const lines = response.result;
+    const form = el("form");
+    const fields = el("div", "action-controls");
+    const text = field("Action", action?.text, "text", "action-text");
+    const owner = field("Owner", action?.owner);
+    const due = field("Due", action?.due, "date");
+    text.input.required = owner.input.required = true;
+    text.input.maxLength = 350;
+    owner.input.maxLength = 100;
+    const status = el("select");
+    status.setAttribute("aria-label", "Action status");
+    for (const [key, label] of Object.entries(statusNames)) status.append(new Option(label, key));
+    status.value = action?.status || "active";
+    const prior = el("select");
+    prior.setAttribute("aria-label", "Update an existing action");
+    if (!action && review.prior.length) {
+      prior.append(new Option("New commitment", ""));
+      for (const item of review.prior.filter(a => !review.actions.some(existing => existing.id === a.id))) {
+        prior.append(new Option("Update: " + carryTitle(item.text), item.id));
+      }
+      prior.onchange = () => {
+        const existing = review.prior.find(a => a.id === prior.value);
+        text.input.value = existing?.text || "";
+        owner.input.value = existing?.owner || "";
+        due.input.value = existing?.due || "";
+        status.value = existing?.status || "active";
+      };
+      fields.append(prior);
+    }
+    fields.append(text.wrap, owner.wrap, due.wrap, status);
+    const evidence = el("div", "action-controls");
+    const filter = field("Find a transcript line", "", "search");
+    filter.input.placeholder = "Words, time, or line number";
+    const line = el("select");
+    line.setAttribute("aria-label", "Transcript line");
+    line.required = true;
+    const quote = el("p", "action-note");
+    const selectedLine = () => lines.find(entry => String(entry.id) === line.value);
+    const showQuote = () => { quote.textContent = selectedLine()?.text || ""; };
+    function showLines(selected = line.value) {
+      const term = filter.input.value.toLowerCase().trim();
+      const matches = lines.filter(entry =>
+        !term || (sourceLabel(entry) + " " + entry.text).toLowerCase().includes(term));
+      const shown = matches.slice(-100).reverse();
+      const current = lines.find(entry => String(entry.id) === selected);
+      if (current && !shown.includes(current)) shown.unshift(current);
+      line.replaceChildren(new Option(shown.length ? "Choose a transcript line" : "No matching lines", ""));
+      for (const entry of shown) line.append(new Option(sourceLabel(entry) + " · " + entry.text.slice(0, 105), entry.id));
+      line.value = selected;
+      if (line.selectedIndex === -1) line.value = "";
+      showQuote();
+    }
+    filter.input.oninput = () => showLines();
+    line.onchange = showQuote;
+    showLines(action?.line == null ? "" : String(action.line));
+    evidence.append(filter.wrap, line);
+    const controls = el("div", "action-controls");
+    const keep = el("button", "small", "Save commitment");
+    keep.type = "submit";
+    controls.append(keep, liveButton("Cancel edit", () => displayReview(review)));
+    form.append(fields, evidence, quote, controls);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      keep.disabled = true;
+      const saved = await saveReviewAction(callId, {
+        id: action?.id || prior.value || undefined,
+        text: text.input.value, owner: owner.input.value, due: due.input.value,
+        status: status.value, line: Number(line.value)
+      });
+      if (!saved) keep.disabled = false;
+    };
+    editor.replaceChildren(form);
+    text.input.focus();
   }
 
   function displayReview(data) {
@@ -239,29 +339,23 @@
     $("saved-review").hidden = false;
     $("actions-area").hidden = false;
     $("review-form").hidden = false;
-    const pending = review.status === "pending" && Boolean(review.client);
-    $("review-controls").hidden = !pending;
-    $("review-recap").disabled = !pending;
-    $("review-recap").value = review.reviewed_recap || review.recap;
-    const list = $("review-actions"), existing = $("review-existing");
+    const pending = review.status === "pending";
+    $("review-controls").hidden = !pending || !review.client;
+    $("add-review-action").hidden = !pending;
+    $("add-review-action").disabled = false;
+    $("review-editor").hidden = true;
+    $("review-editor").replaceChildren();
+    const list = $("review-actions"), incomplete = $("review-incomplete");
     list.replaceChildren();
-    existing.replaceChildren();
-    const submitted = review.reviewed_actions ? new Map(review.reviewed_actions.map((a) => [a.id, a])) : null;
-    const candidates = review.candidates.filter((a) => a.decision !== "dismissed");
-    const visible = review.status === "filed" ? review.reviewed_actions || [] : candidates;
-    for (const action of visible) {
-      const selected = submitted ? submitted.has(action.id) : action.decision === "kept";
-      list.append(reviewRow({...action, ...(submitted?.get(action.id) || {})}, pending, selected));
+    incomplete.replaceChildren();
+    for (const action of review.actions) {
+      const target = pending && action.needs_details ? incomplete : list;
+      target.append(reviewRow(action, pending));
     }
-    if (!visible.length) list.append(el("li", "action-note", "No proposed actions from this call."));
-    const shown = new Set(visible.map((a) => a.id));
-    if (pending) {
-      for (const action of review.prior.filter((a) => !shown.has(a.id))) {
-        existing.append(reviewRow({...action, ...(submitted?.get(action.id) || {}), kind: "update"},
-          true, Boolean(submitted?.has(action.id))));
-      }
-    }
-    $("existing-actions").hidden = !existing.children.length;
+    if (!list.children.length) list.append(el("li", "action-note", "No agreed actions recorded."));
+    $("incomplete-actions").hidden = !incomplete.children.length;
+    $("incomplete-actions").open = Boolean(incomplete.children.length);
+    $("make-preview").disabled = Boolean(incomplete.children.length);
     const findings = $("improvement-findings");
     findings.replaceChildren();
     for (const finding of review.findings) {
@@ -270,7 +364,7 @@
         el("p", "action-note", "Proposed change: " + finding.change), el("p", "action-note", "Verify: " + finding.check));
       findings.append(row);
     }
-    if (!review.findings.length) findings.append(el("li", "action-note", "No material issues found in this call."));
+    $("review-improvements").hidden = !findings.children.length;
     if (review.status === "filed") setReviewStatus("Changes filed to " + review.destination + ".");
     else if (review.status === "canceled") setReviewStatus("Filing canceled.");
     else if (!review.client) setReviewStatus("Saved without a client.");
@@ -314,22 +408,18 @@
     $("action-candidates").append(row);
     editLive(row, null, state.call_id);
   };
-  $("review-form").addEventListener("input", clearPlan);
+  $("add-review-action").onclick = () => editSavedAction();
   $("make-preview").onclick = async () => {
     clearPlan();
     const started = planVersion;
     const callId = review.call_id;
-    const actions = [...$("review-form").querySelectorAll("li[data-id]")].map((row) => {
-      const [include, text, owner, due] = row.querySelectorAll("input");
-      return include.checked ? {id: row.dataset.id, text: text.value, owner: owner.value,
-        due: due.value, status: row.querySelector("select").value} : null;
-    }).filter(Boolean);
-    const response = await post("/api/actions/preview", {call_id: callId, recap: $("review-recap").value, actions});
+    const actions = review.actions.map(action => action.id);
+    const response = await post("/api/actions/preview", {call_id: callId, actions});
     if (started !== planVersion || review?.call_id !== callId) return;
     if (!response.ok) { setReviewStatus(response.error, true); return; }
     plan = response.result;
     $("file-proposal").hidden = false;
-    $("exact-file-changes").open = false;
+    $("exact-file-changes").open = true;
     $("review-destination").textContent = "Write to " + plan.destination;
     $("action-diff").textContent = plan.diff;
     $("approve-filing").disabled = false;
@@ -341,7 +431,10 @@
     $("approve-filing").disabled = true;
     const response = await post("/api/actions/approve", {call_id: callId, plan: plan.id});
     if (!response.ok) {
-      if (response.error?.includes("changed")) clearPlan();
+      if (response.error?.includes("changed")) {
+        clearPlan();
+        await loadReview(callId);
+      }
       else $("approve-filing").disabled = false;
       setReviewStatus(response.error || "Filing could not finish. Try again.", true);
       return;

@@ -107,10 +107,12 @@ class OwnerCloseoutTests(unittest.IsolatedAsyncioTestCase):
                                  owner="Sam", due=suggestion["due"], decision="kept")
         self.assertEqual(action["candidates"][0]["decision"], "kept")
         review = await self.save_review(call)
-        self.assertEqual(review["candidates"][0]["owner"], "Sam")
+        self.assertEqual(review["actions"][0]["owner"], "Sam")
+        self.assertEqual(review["actions"][0]["source"]["id"], 0)
+        self.assertEqual(review["actions"][0]["source"]["text"], "I'll send the revised forecast by Friday.")
         self.assertEqual(len(app.session.questions), 2)
         self.assertIn("Software", {f["kind"] for f in review["findings"]})
-        plan = await self.preview(call, [review["candidates"][0]])
+        plan = await self.preview(call, [review["actions"][0]["id"]])
         self.assertEqual(plan["destination"], str(self.client_file.resolve()))
         self.assertIn("Send the revised forecast", plan["diff"])
         self.assertEqual(self.client_file.read_text(), CLIENT)
@@ -125,11 +127,14 @@ class OwnerCloseoutTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({item["owner"] for item in recalled}, {"Byron", "Sam"})
         self.assertNotIn("Archive prior draft", [item["text"] for item in recalled])
         await self.add_line("Them", "I sent the revised forecast.")
-        review_two = await self.save_review(call_two)
-        update = review_two["candidates"][0]
+        update = app.browser_actions()["current"]["candidates"][0]
         self.assertEqual(update["id"], suggestion["id"])
         self.assertEqual(update["status"], "awaiting_review")
-        plan_two = await self.preview(call_two, [dict(update, owner="Casey", due="2026-12-01")])
+        review_two = await self.save_review(call_two)
+        self.assertEqual(review_two["actions"], [])
+        await self.good("actions/review-edit", call_id=call_two, id=update["id"], text=update["text"],
+                        owner="Casey", due="2026-12-01", status="awaiting_review", line=0)
+        plan_two = await self.preview(call_two, [update["id"]])
         await self.good("actions/approve", call_id=call_two, plan=plan_two["id"])
         current = closeout.Sheet.read("sample")
         self.assertEqual(current.items[update["id"]]["status"], "awaiting_review")
@@ -139,6 +144,62 @@ class OwnerCloseoutTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("revised forecast", self.other.read_text())
         results = await app.read_saved_call(call_two)
         self.assertNotIn("action_context", json.dumps(results))
+
+    async def test_saved_agreements_require_owner_evidence_and_a_fresh_approval(self):
+        call = await self.start()
+        await self.add_line("You", "If the estimates are right, I'll drop it.")
+        await self.add_line("Them", "I'll bring the workshop materials.")
+        suggestions = app.browser_actions()["current"]["candidates"]
+        self.assertEqual(len(suggestions), 2)
+        review = await self.save_review(call)
+        self.assertEqual(review["actions"], [])
+        self.assertEqual(self.client_file.read_text(), CLIENT)
+        denied = await self.post("actions/preview", call_id=call, actions=[suggestions[0]["id"]])
+        self.assertEqual(denied.status_code, 400)
+        lines = await self.good("actions/review-lines", call_id=call)
+        self.assertEqual(lines[1]["text"], "I'll bring the workshop materials.")
+        fields = dict(call_id=call, text="Bring the workshop materials", owner="Sam", status="active", line=1)
+        for change in ({"owner": "Them"}, {"owner": ""}, {"line": True}, {"line": 500}):
+            rejected = await self.post("actions/review-edit", **(fields | change))
+            self.assertEqual(rejected.status_code, 400)
+        draft = await self.good("actions/review-edit", **fields)
+        action = draft["actions"][0]
+        reopened = await self.good("actions/review", call_id=call)
+        self.assertEqual(reopened["actions"], [action])
+        plan = await self.preview(call, [action["id"]])
+        self.assertIn("transcript line 2", plan["diff"])
+        self.assertEqual(self.client_file.read_text(), CLIENT)
+        path = store.call_dir(call) / "results.json"
+        record = json.loads(path.read_text())
+        record["lines"][1]["text"] = "I'll bring the final workshop materials."
+        path.write_text(json.dumps(record))
+        rejected = await self.post("actions/approve", call_id=call, plan=plan["id"])
+        self.assertIn("transcript evidence changed", rejected.json()["error"])
+        self.assertEqual(self.client_file.read_text(), CLIENT)
+        second_plan = await self.preview(call, [action["id"]])
+        await self.good("actions/review-edit", **(fields | {"id": action["id"], "text": "Bring final materials"}))
+        rejected = await self.post("actions/approve", call_id=call, plan=second_plan["id"])
+        self.assertEqual(rejected.status_code, 400)
+        third_plan = await self.preview(call, [action["id"]])
+        await self.good("actions/approve", call_id=call, plan=third_plan["id"])
+        self.assertIn("Bring final materials", self.client_file.read_text())
+
+    async def test_live_action_without_source_can_be_repaired_or_removed_before_filing(self):
+        call = await self.start()
+        await self.add_line("You", "Tuesday works for the workshop.")
+        await self.good("actions/live", call_id=call, new=True, decision="kept",
+                        text="Run the workshop", owner="Byron")
+        review = await self.save_review(call)
+        action = review["actions"][0]
+        self.assertTrue(action["needs_details"])
+        denied = await self.post("actions/preview", call_id=call, actions=[action["id"]])
+        self.assertIn("named owner and a transcript line", denied.json()["error"])
+        updated = await self.good("actions/review-edit", call_id=call, id=action["id"], line=0,
+                                  text=action["text"], owner=action["owner"])
+        self.assertFalse(updated["actions"][0]["needs_details"])
+        removed = await self.good("actions/review-edit", call_id=call, id=action["id"], remove=True)
+        self.assertEqual(removed["actions"], [])
+        self.assertEqual(self.client_file.read_text(), CLIENT)
 
     async def test_changed_target_retry_wrong_client_and_cancellation(self):
         call = await self.start()
@@ -223,6 +284,12 @@ class OwnerCloseoutTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ActionsTests(unittest.TestCase):
+    def test_candidate_keeps_decimal_time(self):
+        context = closeout.new_context()
+        line = {"id": 0, "speaker": "You", "text": "I'll call the venue at 4.15. Thanks."}
+        closeout.observe(context, line, "example", date(2026, 11, 25))
+        self.assertEqual(context["candidates"][0]["text"], "Call the venue at 4.15")
+
     def test_tentative_speech_stays_out_and_edits_survive_later_transcript_revision(self):
         context = closeout.new_context()
         base = {"id": 0, "speaker": "You", "text": "I'll try to send the revised forecast."}

@@ -122,9 +122,9 @@ Each call's results show its Jev cost, and the page shows it live.
 
 Confirm a client before Start. A top-level `Client: client-slug` line in the questions file or a questions file under the client's folder can suggest the client. Pick **No client** for an interview. Select which open actions from **From last time** you want to raise.
 
-**Agreed actions** suggests commitments from common wording in the local transcript. Check the action, owner, and date. Keep, edit, dismiss, or add an action. Read the kept items back at the end of the call.
+**Call actions** suggests commitments from common wording in the local transcript. Keep, edit, dismiss, or add an action. Read the kept items back at the end of the call.
 
-After Stop saves the call, review the recap and actions. To file them, choose **Review file changes**, check the destination and changes, and choose **Approve and write to this file**. A changed file needs a fresh review. The review shows workflow and software findings when observed, with a proposed change and a check.
+After Stop saves the call, **Agreed on this call** shows the actions you kept with a named owner and a line from that call's transcript. Edit or remove an action, or choose **Add missed commitment** and find its source line. Fix any missing details before filing. Choose **Review file changes**, check the destination and changes, and choose **Approve and write to this file**. Changes to the proposal, client file, or source evidence require a fresh preview. Workflow and software findings appear under **Improve Call Coach**.
 
 Client files live under `~/clients` by default. Set `CALL_COACH_CLIENTS_DIR` to a different local client folder if needed. Each eligible client uses an existing top-level Markdown file with an **Outstanding work** table. Client records and filing previews stay on this Mac. Inferences about the owner or a date can be corrected before approval.
 

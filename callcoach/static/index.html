@@ -132,7 +132,13 @@
   .action-field { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
                   padding: 4px 7px; border-radius: 5px; max-width: 100%; }
   .action-text { min-width: min(220px, 100%); }
-  #review-recap { width: min(100%, 760px); display: block; min-height: 60px; }
+  .review-action-title { overflow-wrap: anywhere; }
+  .review-source { margin: 4px 0 7px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+  .review-source blockquote { margin: 4px 0 0 12px; white-space: pre-wrap; }
+  #review-editor { margin: 8px 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px; }
+  #review-editor .action-controls + .action-controls { margin-top: 8px; }
+  #review-editor select { width: min(100%, 30rem); }
+  #review-editor p { white-space: pre-wrap; overflow-wrap: anywhere; }
   #action-diff { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; padding: 8px 10px;
                  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; max-height: 180px; overflow: auto; }
   #review-destination { overflow-wrap: anywhere; }
@@ -201,21 +207,21 @@
 </main>
 <section id="actions-area" aria-label="Call actions and review" hidden>
   <div id="live-actions" hidden>
-    <h2>Agreed actions</h2>
+    <h2>Call actions</h2>
     <p id="action-client" class="action-note"></p>
     <ul id="action-candidates" class="action-list"></ul>
     <button id="add-live-action" class="small">Add action</button>
-    <div id="readback" hidden><h3>Read back</h3><ol id="action-readback"></ol></div>
+    <div id="readback" hidden><h3>Agreed actions to read back</h3><ol id="action-readback"></ol></div>
   </div>
   <div id="saved-review" hidden>
     <h2>Review saved call</h2>
     <p id="review-status" class="action-note" role="status" aria-live="polite"></p>
     <div id="review-form" hidden>
-      <label for="review-recap">Session recap</label>
-      <textarea id="review-recap" class="action-field" maxlength="800"></textarea>
-      <h3>Proposed actions</h3>
+      <h3>Agreed on this call</h3>
       <ul id="review-actions" class="action-list"></ul>
-      <details id="existing-actions" hidden><summary>Update an existing open action</summary><ul id="review-existing"></ul></details>
+      <details id="incomplete-actions" hidden><summary>Actions needing an owner or transcript line</summary><ul id="review-incomplete"></ul></details>
+      <button id="add-review-action" class="small" hidden>Add missed commitment</button>
+      <div id="review-editor" hidden></div>
       <div class="action-controls" id="review-controls">
         <button id="make-preview">Review file changes</button>
         <button id="refresh-client-actions" class="small">Refresh client actions</button>
@@ -229,8 +235,10 @@
         </details>
         <button id="approve-filing" class="primary">Approve and write to this file</button>
       </div>
-      <h3>Improve Call Coach</h3>
-      <ul id="improvement-findings" class="action-list"></ul>
+      <details id="review-improvements" hidden>
+        <summary>Improve Call Coach</summary>
+        <ul id="improvement-findings" class="action-list"></ul>
+      </details>
     </div>
   </div>
 </section>
