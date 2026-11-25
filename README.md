@@ -118,9 +118,19 @@ Each call's results show its Jev cost, and the page shows it live.
 - **Jev:** about 7 US cents for an 80-minute interview (measured on a replay of a real call; see How the thresholds were set). Jev charges about $0.04 per million input tokens, and output is free. Unchanged evidence is not scored twice; failed checks are retried. When a reply comes back without a usage receipt, the page and results show the cost as a minimum.
 - **Your AI:** depends entirely on the AI and how it is set up. Call Coach keeps it small by waking the AI only for flagged answers and returning only new lines. Use a small, fast model for the live loop, keep only a short summary of earlier lines, and do not load unrelated instruction files into that session.
 
+## Client actions and saved-call review
+
+Confirm a client before Start. A top-level `Client: client-slug` line in the questions file or a questions file under the client's folder can suggest the client. Pick **No client** for an interview. Select which open actions from **From last time** you want to raise.
+
+**Agreed actions** suggests commitments from common wording in the local transcript. Check the action, owner, and date. Keep, edit, dismiss, or add an action. Read the kept items back at the end of the call.
+
+After Stop saves the call, review the recap and actions. To file them, choose **Review file changes**, check the destination and changes, and choose **Approve and write to this file**. A changed file needs a fresh review. The review shows workflow and software findings when observed, with a proposed change and a check.
+
+Client files live under `~/clients` by default. Set `CALL_COACH_CLIENTS_DIR` to a different local client folder if needed. Each eligible client uses an existing top-level Markdown file with an **Outstanding work** table. Client records and filing previews stay on this Mac. Inferences about the owner or a date can be corrected before approval.
+
 ## Files and privacy
 
-- `~/Library/Application Support/call-coach/` (readable only by you): `calls/<call id>/` holds each call's checkpoint, transcript and results; `calls.json` lists them; `token` and `coach-token` are the MCP tokens.
+- `~/Library/Application Support/call-coach/` (readable only by you): `calls/<call id>/` holds each call's checkpoint, transcript, results and private closeout review; `calls.json` lists them; `token` and `coach-token` are the MCP tokens.
 - Next to your questions file: a copy of each call's transcript and results.
 - To delete a call completely, delete its `calls/<call id>/` folder, its two copies next to the questions file, and its entry in `calls.json`.
 - `~/Library/Logs/call-coach.log`: the launcher's log, kept under 2 MB.

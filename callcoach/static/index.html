@@ -107,6 +107,26 @@
                      85% { opacity: 1; } 100% { opacity: 0; } }
   .follow li.new { animation: flash 4s ease-out; }
   @keyframes flash { 0%, 40% { background: #fde68a; } 100% { background: transparent; } }
+  [hidden] { display: none !important; }
+  #client-prep, #actions-area { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 16px; }
+  #client-prep { max-height: 30vh; overflow: auto; }
+  #actions-area { max-height: 44vh; overflow: auto; }
+  .action-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .action-controls label { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .action-note { font-size: 13px; color: var(--muted); margin: 3px 0; }
+  .action-error { color: var(--error); }
+  .action-row { padding: 6px 0; border-top: 1px solid var(--line); }
+  .action-list { margin: 4px 0; }
+  #action-readback { list-style: decimal inside; padding-left: 2px; }
+  .action-field { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+                  padding: 4px 7px; border-radius: 5px; max-width: 100%; }
+  .action-text { min-width: min(220px, 100%); }
+  #review-recap { width: min(100%, 760px); display: block; min-height: 60px; }
+  #action-diff { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; padding: 8px 10px;
+                 background: var(--bg); border: 1px solid var(--line); border-radius: 6px; max-height: 180px; overflow: auto; }
+  #review-destination { overflow-wrap: anywhere; }
+  #file-proposal { border-top: 1px solid var(--line); margin-top: 8px; padding: 0 0 5px; }
+  #exact-file-changes { margin-bottom: 8px; }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; } }
   @media (max-width: 760px) {
     main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
@@ -126,6 +146,20 @@
   <span id="meta">Use headphones.</span>
 </header>
 <div id="bar" role="status" aria-live="polite"></div>
+<aside id="client-prep" aria-label="Prepare the call">
+  <div class="action-controls" id="client-pick" hidden>
+    <label>Client <select id="client-choice"><option value="__unset">Choose a client</option><option value="">No client</option></select></label>
+    <button id="confirm-client" disabled>Confirm client</button>
+    <span id="client-status" class="action-note" role="status"></span>
+  </div>
+  <div class="action-controls">
+    <button id="last-review" class="small">Review latest saved call</button>
+  </div>
+  <div id="carry" hidden>
+    <h3>From last time</h3>
+    <ul id="carry-actions" class="action-list"></ul>
+  </div>
+</aside>
 <div id="onnow" hidden><div class="meta" id="onnow-label"></div><div class="first" id="onnow-first"></div>
   <ul class="then" id="onnow-then"></ul><ul class="notes" id="onnow-notes" aria-label="Your notes"></ul></div>
 <div id="asknext" aria-live="polite"><div class="meta"><span class="label">Ask next</span><span id="asknext-kind"></span><span class="by" id="asknext-by"></span></div>
@@ -147,6 +181,41 @@
     <button id="live" class="primary">Jump to live</button>
   </section>
 </main>
+<section id="actions-area" aria-label="Call actions and review" hidden>
+  <div id="live-actions" hidden>
+    <h2>Agreed actions</h2>
+    <p id="action-client" class="action-note"></p>
+    <ul id="action-candidates" class="action-list"></ul>
+    <button id="add-live-action" class="small">Add action</button>
+    <div id="readback" hidden><h3>Read back</h3><ol id="action-readback"></ol></div>
+  </div>
+  <div id="saved-review" hidden>
+    <h2>Review saved call</h2>
+    <p id="review-status" class="action-note" role="status" aria-live="polite"></p>
+    <div id="review-form" hidden>
+      <label for="review-recap">Session recap</label>
+      <textarea id="review-recap" class="action-field" maxlength="800"></textarea>
+      <h3>Proposed actions</h3>
+      <ul id="review-actions" class="action-list"></ul>
+      <details id="existing-actions" hidden><summary>Update an existing open action</summary><ul id="review-existing"></ul></details>
+      <div class="action-controls" id="review-controls">
+        <button id="make-preview">Review file changes</button>
+        <button id="refresh-client-actions" class="small">Refresh client actions</button>
+        <button id="cancel-filing" class="small">Cancel filing</button>
+      </div>
+      <div id="file-proposal" hidden>
+        <p id="review-destination"></p>
+        <details id="exact-file-changes">
+          <summary>Exact file changes</summary>
+          <pre id="action-diff" tabindex="0" aria-label="Proposed file changes"></pre>
+        </details>
+        <button id="approve-filing" class="primary">Approve and write to this file</button>
+      </div>
+      <h3>Improve Call Coach</h3>
+      <ul id="improvement-findings" class="action-list"></ul>
+    </div>
+  </div>
+</section>
 <script>
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -321,7 +390,8 @@ function renderNotices(s) {
 function renderHeader(s) {
   $("title").textContent = s.title || "Call Coach";
   const busy = s.state === "starting" || s.state === "stopping";
-  $("start").disabled = s.running || busy || !s.questions.length || s.state === "save_failed";
+  $("start").disabled = s.running || busy || !s.questions.length || s.state === "save_failed" ||
+      s.actions?.prepared?.client !== $("client-choice").value;
   $("stop").disabled = !(s.running || s.state === "save_failed");
   $("stop").textContent = s.state === "save_failed" ? "Try saving again" : "Stop";
   $("stop").classList.toggle("suggest", s.running && stopHint);
@@ -344,6 +414,7 @@ function render(s) {
   if (s.lines && s.lines.some((l) => l.wrap_up_candidate)) stopHint = true;
   if (s.reset) stopHint = false;
   renderHeader(state); renderOnNow(state); renderAskNext(state); renderNotices(state); renderQuestions(state); renderTranscript(s);
+  if (window.renderCallActions) window.renderCallActions(state);
 }
 
 // ---------- connection ----------
@@ -396,7 +467,7 @@ $("app").addEventListener("focus", loadDevices);
 $("mic").onchange = () => post("/api/device", {mic: $("mic").value});
 $("app").onchange = () => post("/api/device", {app: $("app").value});
 $("choose").onclick = () => post("/api/choose");
-$("start").onclick = () => post("/api/start");
+$("start").onclick = () => post("/api/start", {client: $("client-choice").value});
 $("stop").onclick = () => post("/api/stop");
 $("asknext-skip").onclick = () => state && state.next && post("/api/set", {key: state.next.key, state: "skipped", reason: "skipped from Ask next"});
 $("asknext-order").onclick = () => post("/api/next");
@@ -412,5 +483,6 @@ $("questions").addEventListener("click", (e) => {
   if (button) post("/api/set", {key: button.dataset.key, state: button.dataset.action});
 });
 </script>
+<script src="/static/actions.js"></script>
 </body>
 </html>

@@ -39,7 +39,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from . import security, store
+from . import closeout, security, store
 from .audio import Pipeline, Segment
 from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
                   score_names, scored_parts, scores_from_names, thresholds, turns_json)
@@ -129,6 +129,10 @@ class Session:
         self.held: list[tuple[Segment, float]] = []  # finished speech waiting for earlier speech to land
         self.loose_issued = 0  # off-list keys handed out (f1, f2, ...), so a removed key is never reused
         self.updates: list[int] = []  # lines re-reviewed after their first review, for wait_for_update
+        self.client_hint: str | None = None
+        self.preparation: dict | None = None  # None means Start must wait for the owner's confirmation
+        self.action_context = closeout.new_context()
+        self.closeout_problem: str | None = None
 
     @property
     def running(self) -> bool:
@@ -301,6 +305,7 @@ class Session:
             "asked_events": [e.__dict__ for e in sorted(self.asked)],
             "usage": jev.usage() if jev else self.usage, "problems": self.problems,
             "thresholds": limits, "saved_at": datetime.now().isoformat(timespec="seconds"),
+            "action_context": self.action_context,
         }
 
 
@@ -461,6 +466,8 @@ async def commit_segment(seg: Segment) -> None:
             line["failed"] = True
         session.lines.append(line)
     session.touch(line)
+    if session.call_id and session.started:
+        closeout.observe(session.action_context, line, session.call_id, session.started.date())
     schedule_review(line)
     await session.bump()
 
@@ -614,6 +621,8 @@ async def review_line(line: dict) -> None:
     if line["text"] != sent:
         return
     apply_review(line, check)
+    if line.get("suspect") and session.call_id and session.started:
+        closeout.observe(session.action_context, line, session.call_id, session.started.date())
 
 
 def previous_question(line: dict) -> str | None:
@@ -1015,11 +1024,12 @@ def load_questions(path: Path, text: str | None = None) -> None:
         text, path = read_questions_file(path)
     fallback = path.stem.replace("-", " ").replace("_", " ").strip().capitalize()
     try:
-        parsed = parse_questions(text, fallback)
+        parsed = parse_questions(closeout.question_text(text), fallback)
     except ValueError as exc:
         raise RuntimeError(f"Could not load {path.name}: {exc}")
     reset_call()
     session.questions_path, session.title, session.questions = path, parsed.title, parsed.questions
+    session.client_hint = closeout.suggested_client(path, text)
     sections = len({q.section for q in parsed.questions if q.section})
     session.say(f"Loaded {len(parsed.questions)} questions" + (f" in {sections} sections" if sections else "")
                 + ". Put on headphones, then press Start.")
@@ -1033,6 +1043,9 @@ def reset_call() -> None:
     session.replay_clock, session.held, session.base_status = 0.0, [], ""
     session.loose_issued, session.updates = 0, []
     session.state = "idle"
+    session.preparation, session.client_hint = None, None
+    session.action_context = closeout.new_context()
+    session.closeout_problem = None
     clear_scores()
     for q in session.questions:
         fresh = Question(text=q.text, number=q.number, section=q.section, **q.guide())
@@ -1095,14 +1108,17 @@ def new_jev() -> None:
 
 
 def begin_call() -> None:
+    preparation = session.preparation
     if session.state in ("saved", "failed"):
         load_questions(session.questions_path)  # a fresh call starts from a clean list
+    session.action_context = preparation if preparation is not None else closeout.new_context()
+    session.preparation, session.closeout_problem = None, None
     session.started = datetime.now()
     session.call_id = store.new_call_id(session.started)
     session.state = "starting"
 
 
-async def start_session() -> None:
+async def start_session(*, require_client_choice: bool = False, expected_client: str | None = None) -> None:
     global pipeline, jev
     async with session.lock:
         if session.running:
@@ -1113,6 +1129,8 @@ async def start_session() -> None:
             raise RuntimeError("The last call has not been saved yet. Press Stop to try saving again.")
         if not session.questions_path:
             raise RuntimeError("Load a questions file first.")
+        if require_client_choice and (session.preparation is None or session.preparation["client"] != expected_client):
+            raise RuntimeError("Confirm the client or choose No client before starting.")
         begin_call()
         call_id = session.call_id
         session.say("Starting: checking the microphone, call audio and transcription…")
@@ -1261,6 +1279,13 @@ async def save_call() -> None:
     except OSError as exc:
         session.problems.append(f"Saved, but the history list could not be updated ({exc}); it is rebuilt "
                                 f"at the next start.")
+    try:
+        closeout.prepare_review(session.record())
+        review = closeout.read_review(session.call_id)
+        closeout.log_findings(session.call_id, review["findings"])
+        session.closeout_problem = None
+    except (OSError, ValueError, TypeError):
+        session.closeout_problem = "The call saved. Open its review to try loading it again."
     extra = f" Note: {' '.join(session.problems)}" if session.problems else ""
     session.say("Stopped. Results saved." + extra, "warn" if session.problems else "info")
     await session.bump()
@@ -1447,6 +1472,8 @@ async def events(request: Request) -> Response:
         while not await request.is_disconnected():
             if session.version != sent_version:
                 snap = session.snapshot(with_transcript=False)
+                # /events is owner-browser only. Keep this out of the shared MCP snapshot.
+                snap["actions"] = browser_actions()
                 if session.call_id != sent_call:
                     snap["reset"], snap["lines"] = True, session.lines
                 else:
@@ -1537,9 +1564,162 @@ async def api_device(request: Request) -> Response:
     return await _action(run)
 
 
+def browser_actions() -> dict:
+    """The owner page's separate projection. No transcript or private filing data enters MCP."""
+    return {
+        "hint": session.client_hint,
+        "prepared": session.preparation,
+        "current": session.action_context if session.call_id else None,
+        "error": session.closeout_problem,
+    }
+
+
+async def closeout_response(request: Request, action, *, write: bool = False) -> JSONResponse:
+    headers = {"cache-control": "no-store"}
+    if write and request.headers.get("origin") != f"http://{request.headers.get('host')}":
+        return JSONResponse({"ok": False, "error": "Use the signed-in Call Coach page."}, 403, headers=headers)
+    body = await _body(request) if write else {}
+    try:
+        async with session.lock:
+            result = action(body)
+        if write:
+            await session.bump()
+    except (ValueError, RuntimeError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, 400, headers=headers)
+    except (OSError, KeyError, TypeError):
+        return JSONResponse({"ok": False, "error": "Call Coach could not read or save this local review. Try again."},
+                            400, headers=headers)
+    return JSONResponse({"ok": True, "result": result}, headers=headers)
+
+
+@mcp.custom_route("/api/actions/clients", methods=["GET"])
+async def api_action_clients(request: Request) -> Response:
+    return await closeout_response(request, lambda _: closeout.client_options())
+
+
+@mcp.custom_route("/api/actions/client", methods=["POST"])
+async def api_action_client(request: Request) -> Response:
+    def confirm(body):
+        check_can_load()
+        key = body.get("client")
+        prior = closeout.Sheet.read(key).open_actions() if key != "" else []
+        session.preparation = closeout.new_context()
+        session.preparation.update(client=key, prior=prior)
+        return session.preparation
+
+    return await closeout_response(request, confirm, write=True)
+
+
+@mcp.custom_route("/api/actions/raise", methods=["POST"])
+async def api_action_raise(request: Request) -> Response:
+    def choose(body):
+        check_can_load()
+        if session.preparation is None:
+            raise ValueError("Confirm the client before choosing actions.")
+        allowed = {item["id"] for item in session.preparation["prior"]}
+        chosen = body.get("ids")
+        if not isinstance(chosen, list) or any(not isinstance(i, str) or i not in allowed for i in chosen):
+            raise ValueError("Choose an open action from the confirmed client.")
+        session.preparation["chosen"] = list(dict.fromkeys(chosen))
+        return session.preparation["chosen"]
+
+    return await closeout_response(request, choose, write=True)
+
+
+@mcp.custom_route("/api/actions/live", methods=["POST"])
+async def api_action_live(request: Request) -> Response:
+    def change(body):
+        if not session.running or body.get("call_id") != session.call_id:
+            raise ValueError("The current call changed. Check the live action list.")
+        items = session.action_context["candidates"]
+        item = next((a for a in items if a["id"] == body.get("id")), None)
+        decision = body.get("decision")
+        if decision not in ("kept", "dismissed") or (item is None and not body.get("new")):
+            raise ValueError("Choose an action and whether to keep it.")
+        if item is None:
+            if len(items) >= 100:
+                raise ValueError("The live list already has 100 actions.")
+            fields = closeout.normalize_action(
+                {**body, "id": closeout.action_id(os.urandom(32).hex())}, final=False)
+            items.append(dict(fields, decision="kept", kind="new"))
+        else:
+            if "text" in body:
+                revised = closeout.normalize_action({**item, **body, "id": item["id"]}, final=False)
+                item["edited"] = item.get("edited", False) or any(item.get(k) != v for k, v in revised.items())
+                item.update(revised)
+            item["decision"] = decision
+        return session.action_context
+
+    return await closeout_response(request, change, write=True)
+
+
+def load_owner_review(call_id: str) -> dict:
+    review = closeout.read_review(call_id)
+    closeout.log_findings(call_id, review["findings"])
+    plan = review.get("plan")
+    return {
+        **{k: v for k, v in review.items() if k != "plan"},
+        "destination": plan["destination"] if review["status"] == "filed" and plan else None,
+        "reviewed_actions": plan["actions"] if plan else None,
+        "reviewed_recap": plan["recap"] if plan else None,
+    }
+
+
+@mcp.custom_route("/api/actions/review", methods=["POST"])
+async def api_action_review(request: Request) -> Response:
+    def review(body):
+        call_id = body.get("call_id")
+        if call_id is None:
+            saved = store.read_index()
+            if not saved:
+                raise ValueError("There is no saved call to review yet.")
+            call_id = saved[0]["id"]
+        return load_owner_review(str(call_id))
+
+    return await closeout_response(request, review, write=True)
+
+
+@mcp.custom_route("/api/actions/preview", methods=["POST"])
+async def api_action_preview(request: Request) -> Response:
+    return await closeout_response(
+        request, lambda b: closeout.preview(str(b.get("call_id", "")), b.get("recap", ""), b.get("actions")), write=True)
+
+
+@mcp.custom_route("/api/actions/approve", methods=["POST"])
+async def api_action_approve(request: Request) -> Response:
+    return await closeout_response(
+        request, lambda b: closeout.approve(str(b.get("call_id", "")), str(b.get("plan", ""))), write=True)
+
+
+@mcp.custom_route("/api/actions/cancel", methods=["POST"])
+async def api_action_cancel(request: Request) -> Response:
+    return await closeout_response(request, lambda b: closeout.cancel(str(b.get("call_id", ""))), write=True)
+
+
+@mcp.custom_route("/api/actions/refresh", methods=["POST"])
+async def api_action_refresh(request: Request) -> Response:
+    def refresh(body):
+        call_id = str(body.get("call_id", ""))
+        review = closeout.read_review(call_id)
+        if review["status"] != "pending" or not review["client"]:
+            raise ValueError("This review is already closed or has no client.")
+        current = closeout.Sheet.read(review["client"]).open_actions()
+        known = {row["id"]: row["base"] for row in current}
+        review["candidates"] = [row for row in review["candidates"]
+                                if row["kind"] != "update" or known.get(row["id"]) == row["base"]]
+        review["prior"] = current
+        review.pop("plan", None)
+        review.pop("approval_started", None)
+        closeout.save_review(review)
+        return load_owner_review(call_id)
+
+    return await closeout_response(request, refresh, write=True)
+
+
 @mcp.custom_route("/api/start", methods=["POST"])
-async def api_start(_: Request) -> Response:
-    return await _action(start_session)
+async def api_start(request: Request) -> Response:
+    body = await _body(request)
+    return await _action(lambda: start_session(require_client_choice=True, expected_client=body.get("client")))
 
 
 @mcp.custom_route("/api/stop", methods=["POST"])
