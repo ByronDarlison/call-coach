@@ -57,12 +57,28 @@ def client_root() -> Path:
     return Path(os.environ.get("CALL_COACH_CLIENTS_DIR", Path.home() / "clients")).expanduser().resolve()
 
 
+def client_name(path: Path) -> str:
+    """Read the display heading without opening the rest of the client record."""
+    fallback = path.stem.replace("-", " ").replace("_", " ").title()
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                return fallback
+            line = source.readline(4096).decode("utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError):
+        return fallback
+    if line.startswith("# "):
+        return short(line[2:].strip("# "), 160) or fallback
+    return fallback
+
+
 def client_options() -> list[dict]:
     root = client_root()
     if not root.is_dir():
         return []
     return [
-        {"id": path.stem, "name": path.stem.replace("-", " ").replace("_", " ").title()}
+        {"id": path.stem, "name": client_name(path)}
         for path in sorted(root.glob("*.md"))
         if CLIENT_KEY.fullmatch(path.stem) and not path.is_symlink() and path.is_file()
     ]

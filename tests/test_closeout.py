@@ -196,8 +196,11 @@ class OwnerCloseoutTests(unittest.IsolatedAsyncioTestCase):
         for key in ("../other", str(self.other), "missing", "link"):
             response = await self.post("actions/client", client=key)
             self.assertEqual(response.status_code, 400)
+        self.client_file.write_text(CLIENT.replace("# Sample client", "# Sample & Company"))
         clients = (await self.owner.get("/api/actions/clients")).json()["result"]
         self.assertNotIn("link", [client["id"] for client in clients])
+        self.assertIn({"id": "sample", "name": "Sample & Company"}, clients)
+        self.client_file.write_text(CLIENT)
         self.assertEqual(self.client_file.read_text(), CLIENT)
         call = await self.start(client="")
         review = await self.save_review(call)
