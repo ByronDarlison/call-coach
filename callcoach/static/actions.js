@@ -37,24 +37,50 @@
     if (state) renderPrep(state);
   }
 
+  function carryTitle(text) {
+    const clean = text.replace(/^\s*(?:\d+\.)+\d*\s+/, "").trim();
+    const first = clean.split(/\n|\.\s+(?=[A-Z])/)[0].trim();
+    if (first.length < 115) return first;
+    const boundary = first.lastIndexOf(" ", 111);
+    return first.slice(0, boundary > 60 ? boundary : 111).trimEnd() + "…";
+  }
+
   function renderCarry(context, editable) {
-    const list = $("carry-actions");
+    const panel = $("carry"), list = $("carry-actions");
     const rows = !context ? [] : editable ? context.prior : context.prior.filter((a) => context.chosen.includes(a.id));
-    $("carry").hidden = !context?.client || (!editable && rows.length === 0);
-    if ($("carry").hidden) return;
-    const key = JSON.stringify([editable, rows, context.chosen]);
-    if (list.dataset.key === key) return;
+    panel.hidden = !context?.client || (!editable && rows.length === 0);
+    if (panel.hidden) {
+      if (list.dataset.key) {
+        list.replaceChildren();
+        delete list.dataset.key;
+        panel.open = false;
+      }
+      return;
+    }
+    $("carry-summary-label").textContent = editable ? "From last time" : "Raise on this call";
+    $("carry-summary-count").textContent = editable
+      ? rows.length + " open · " + context.chosen.length + " selected" : String(rows.length);
+    const key = JSON.stringify([editable, context.client, rows]);
+    if (list.dataset.key === key) {
+      for (const check of list.querySelectorAll("input[data-action]")) check.checked = context.chosen.includes(check.dataset.action);
+      return;
+    }
+    const mode = JSON.stringify([editable, context.client]);
+    if (panel.dataset.mode !== mode) panel.open = !editable;
+    panel.dataset.mode = mode;
     list.dataset.key = key;
     list.replaceChildren();
     for (const action of rows) {
-      const row = el("li", "action-row action-controls");
-      const label = el("label", "", actionDescription(action));
+      const row = el("li", "action-row");
+      const title = carryTitle(action.text);
+      const label = el(editable ? "label" : "div", "carry-item");
+      label.append(el("span", "carry-title", title));
       if (editable) {
         const check = el("input");
         check.type = "checkbox";
         check.checked = context.chosen.includes(action.id);
         check.dataset.action = action.id;
-        check.setAttribute("aria-label", "Raise on this call: " + action.text);
+        check.setAttribute("aria-label", "Raise on this call: " + title);
         check.onchange = async () => {
           const ids = [...list.querySelectorAll("input:checked")].map((input) => input.dataset.action);
           const response = await post("/api/actions/raise", {ids});
@@ -63,6 +89,14 @@
         label.prepend(check);
       }
       row.append(label);
+      const metadata = [action.owner, action.due && "Due " + action.due,
+        action.status !== "active" && statusNames[action.status]].filter(Boolean).join(" · ");
+      if (metadata) row.append(el("p", "action-note carry-meta", metadata));
+      if (title !== action.text) {
+        const details = el("details", "carry-details");
+        details.append(el("summary", "", "View details"), el("p", "carry-context", action.text));
+        row.append(details);
+      }
       list.append(row);
     }
     if (!rows.length) list.append(el("li", "action-note", "No open actions."));
@@ -74,8 +108,7 @@
     const select = $("client-choice");
     $("client-pick").hidden = live || !s.file || s.state === "save_failed";
     $("last-review").hidden = live || s.state === "saved";
-    $("client-prep").hidden = $("client-pick").hidden && $("last-review").hidden
-      && !(live && s.actions?.current?.chosen.length);
+    $("client-prep").hidden = $("client-pick").hidden && $("last-review").hidden;
     if (questionsFile !== s.file && choicesLoaded) {
       questionsFile = s.file;
       select.value = s.actions?.hint || "__unset";

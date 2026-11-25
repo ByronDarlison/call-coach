@@ -109,7 +109,18 @@
   @keyframes flash { 0%, 40% { background: #fde68a; } 100% { background: transparent; } }
   [hidden] { display: none !important; }
   #client-prep, #actions-area { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 16px; }
-  #client-prep { max-height: 30vh; overflow: auto; }
+  #client-prep { padding: 7px 16px; }
+  #carry { margin: 0 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  #carry > summary { cursor: pointer; padding: 7px 10px; font-size: 13px; font-weight: 600; }
+  #carry-summary-count { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  #carry-actions { max-height: min(25vh, 230px); overflow: auto; padding: 0 10px; }
+  #carry-actions .action-row { padding: 7px 0; }
+  .carry-item { display: flex; align-items: flex-start; gap: 8px; min-width: 0; cursor: pointer; }
+  .carry-title { overflow-wrap: anywhere; font-weight: 500; }
+  .carry-meta { margin-left: 24px; overflow-wrap: anywhere; }
+  .carry-details { margin-left: 24px; font-size: 13px; color: var(--muted); }
+  .carry-details summary { cursor: pointer; }
+  .carry-context { white-space: pre-wrap; overflow-wrap: anywhere; margin: 5px 0 0; }
   #actions-area { max-height: 44vh; overflow: auto; }
   .action-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .action-controls label { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -129,7 +140,14 @@
   #exact-file-changes { margin-bottom: 8px; }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; } }
   @media (max-width: 760px) {
-    main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+    body { height: auto; min-height: 100svh; }
+    header { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    header h1 { margin: 0; overflow-wrap: anywhere; }
+    header select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+    #recording, #meta { grid-column: 1 / -1; margin: 0; text-align: left; }
+    main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
+    main > section { overflow: visible; }
+    #actions-area, #carry-actions { max-height: none; }
     section + section { border-left: 0; border-top: 1px solid var(--line); }
   }
 </style>
@@ -147,17 +165,13 @@
 </header>
 <div id="bar" role="status" aria-live="polite"></div>
 <aside id="client-prep" aria-label="Prepare the call">
-  <div class="action-controls" id="client-pick" hidden>
-    <label>Client <select id="client-choice"><option value="__unset">Choose a client</option><option value="">No client</option></select></label>
-    <button id="confirm-client" disabled>Confirm client</button>
-    <span id="client-status" class="action-note" role="status"></span>
-  </div>
   <div class="action-controls">
+    <div class="action-controls" id="client-pick" hidden>
+      <label>Client <select id="client-choice"><option value="__unset">Choose a client</option><option value="">No client</option></select></label>
+      <button id="confirm-client" disabled>Confirm client</button>
+      <span id="client-status" class="action-note" role="status"></span>
+    </div>
     <button id="last-review" class="small">Review latest saved call</button>
-  </div>
-  <div id="carry" hidden>
-    <h3>From last time</h3>
-    <ul id="carry-actions" class="action-list"></ul>
   </div>
 </aside>
 <div id="onnow" hidden><div class="meta" id="onnow-label"></div><div class="first" id="onnow-first"></div>
@@ -172,6 +186,10 @@
 <main>
   <section id="question-pane" aria-label="Questions">
     <h2>Questions</h2>
+    <details id="carry" hidden>
+      <summary><span id="carry-summary-label">From last time</span><span id="carry-summary-count"></span></summary>
+      <ul id="carry-actions" class="action-list"></ul>
+    </details>
     <div id="questions"><p class="empty">No questions loaded.</p></div>
   </section>
   <section id="transcript-pane" aria-label="Transcript">
