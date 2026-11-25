@@ -1,7 +1,7 @@
 // The owner page's private call preparation and post-save review.
 (() => {
   let clientOptions = [], choicesLoaded = false, questionsFile = undefined;
-  let liveKey = "", review = null, loadedCall = null, requestVersion = 0;
+  let review = null, loadedCall = null, requestVersion = 0;
   let plan = null, planVersion = 0;
   const statusNames = {
     active: "Active", awaiting_reply: "Awaiting reply", awaiting_review: "Awaiting review",
@@ -105,15 +105,17 @@
   function renderPrep(s) {
     const preparation = s.actions?.prepared;
     const live = s.running || s.state === "stopping";
-    const select = $("client-choice");
+    const select = $("client-choice"), participant = $("call-participant");
     $("client-pick").hidden = live || !s.file || s.state === "save_failed";
     $("last-review").hidden = live || s.state === "saved";
     $("client-prep").hidden = $("client-pick").hidden && $("last-review").hidden;
     if (questionsFile !== s.file && choicesLoaded) {
       questionsFile = s.file;
       select.value = s.actions?.hint || "__unset";
+      participant.value = preparation?.participant || s.actions?.participant_hint || "";
     }
-    const confirmed = preparation && preparation.client === select.value;
+    const confirmed = preparation && preparation.client === select.value
+      && (preparation.participant || "") === participant.value.trim();
     $("confirm-client").disabled = select.value === "__unset" || Boolean(confirmed);
     $("client-status").textContent = confirmed ? "Confirmed: " + clientName(preparation.client) : "";
     if ($("client-status").dataset.error) $("client-status").textContent = $("client-status").dataset.error;
@@ -129,72 +131,6 @@
     if (type === "text") input.maxLength = className === "action-text" ? 350 : 100;
     wrap.append(input);
     return {wrap, input};
-  }
-
-  function editLive(row, action, callId) {
-    if ($("action-candidates").querySelector("form")) return;
-    const form = el("form", "action-controls");
-    const text = field("Action", action?.text, "text", "action-text");
-    const owner = field("Owner", action?.owner);
-    const due = field("Due", action?.due, "date");
-    const save = el("button", "small", "Save");
-    save.type = "submit";
-    form.append(text.wrap, owner.wrap, due.wrap, save, liveButton("Cancel", () => {
-      form.remove();
-      liveKey = "";
-      window.renderCallActions(state);
-    }));
-    row.append(form);
-    text.input.required = true;
-    text.input.focus();
-    form.onsubmit = async (event) => {
-      event.preventDefault();
-      save.disabled = true;
-      const response = await post("/api/actions/live", {
-        call_id: callId, id: action?.id, new: !action, decision: "kept",
-        text: text.input.value, owner: owner.input.value, due: due.input.value
-      });
-      if (!response.ok) { save.disabled = false; return; }
-      form.remove();
-      liveKey = "";
-      if (state?.call_id === callId) {
-        state.actions.current = response.result;
-        window.renderCallActions(state);
-      }
-    };
-  }
-
-  function renderLive(s) {
-    const live = $("live-actions");
-    const context = s.actions?.current;
-    live.hidden = !context || !(s.running || s.state === "stopping");
-    if (live.hidden) return;
-    $("action-client").textContent = clientName(context.client);
-    $("add-live-action").disabled = !s.running;
-    const actions = context.candidates.filter((a) => a.decision !== "dismissed");
-    const key = JSON.stringify([s.call_id, actions]);
-    const list = $("action-candidates");
-    if (liveKey === key || list.querySelector("form")) return;
-    liveKey = key;
-    list.replaceChildren();
-    const back = $("action-readback");
-    back.replaceChildren();
-    for (const action of actions) {
-      const row = el("li", "action-row");
-      const controls = el("div", "action-controls");
-      controls.append(el("span", "", actionDescription(action)));
-      if (action.decision === "kept") controls.append(el("span", "action-note", "Kept"));
-      for (const [label, decision] of [["Keep", "kept"], ["Dismiss", "dismissed"]]) {
-        if (label === "Keep" && action.decision === "kept") continue;
-        controls.append(liveButton(label, () => post("/api/actions/live", {call_id: s.call_id, id: action.id, decision})));
-      }
-      controls.append(liveButton("Edit", () => editLive(row, action, s.call_id)));
-      row.append(controls);
-      list.append(row);
-      if (action.decision === "kept") back.append(el("li", "", actionDescription(action)));
-    }
-    if (!actions.length) list.append(el("li", "action-note", "Agreed actions will appear here during the call."));
-    $("readback").hidden = !back.children.length;
   }
 
   function clearPlan() {
@@ -217,20 +153,22 @@
     return response.ok;
   }
 
+  function reviewQuote(source, prefix = "") {
+    const expandable = source.text.length > 220;
+    const citation = el(expandable ? "details" : "div", "review-source");
+    citation.append(el(expandable ? "summary" : "div", "", prefix + sourceLabel(source)),
+      el("blockquote", "", source.text));
+    return citation;
+  }
+
   function reviewRow(action, editable) {
     const row = el("li", "action-row");
     row.dataset.id = action.id;
     row.append(el("strong", "review-action-title", action.text),
       el("p", "action-note", "Owner: " + (action.owner || "Choose an owner")));
-    if (action.source) {
-      const source = action.source;
-      const citation = el(source.text.length > 220 ? "details" : "div", "review-source");
-      citation.append(el(source.text.length > 220 ? "summary" : "div", "", sourceLabel(source)),
-        el("blockquote", "", source.text));
-      row.append(citation);
-    } else {
-      row.append(el("p", "action-note", "Transcript line unavailable."));
-    }
+    if (action.proposal_source) row.append(reviewQuote(action.proposal_source, "Request · "));
+    if (action.source) row.append(reviewQuote(action.source));
+    else row.append(el("p", "action-note", "Transcript line unavailable."));
     if (editable) {
       const callId = review.call_id;
       const controls = el("div", "action-controls");
@@ -340,6 +278,7 @@
     $("actions-area").hidden = false;
     $("review-form").hidden = false;
     const pending = review.status === "pending";
+    $("review-heading").textContent = pending ? "Commitments to review" : "Agreed on this call";
     $("review-controls").hidden = !pending || !review.client;
     $("add-review-action").hidden = !pending;
     $("add-review-action").disabled = false;
@@ -352,7 +291,7 @@
       const target = pending && action.needs_details ? incomplete : list;
       target.append(reviewRow(action, pending));
     }
-    if (!list.children.length) list.append(el("li", "action-note", "No agreed actions recorded."));
+    if (!list.children.length) list.append(el("li", "action-note", pending ? "No commitments detected." : "No agreed actions recorded."));
     $("incomplete-actions").hidden = !incomplete.children.length;
     $("incomplete-actions").open = Boolean(incomplete.children.length);
     $("make-preview").disabled = Boolean(incomplete.children.length);
@@ -394,20 +333,15 @@
     $("confirm-client").disabled = true;
     delete $("client-status").dataset.error;
     const selection = $("client-choice").value;
-    const response = await post("/api/actions/client", {client: selection});
+    const response = await post("/api/actions/client", {client: selection, participant: $("call-participant").value.trim()});
     if (!response.ok) $("client-status").dataset.error = response.error || "Could not load open actions. Try again.";
     if (state) {
       if (response.ok) state.actions.prepared = response.result;
       renderPrep(state);
     }
   };
+  $("call-participant").oninput = () => { if (state) renderPrep(state); };
   $("last-review").onclick = () => loadReview();
-  $("add-live-action").onclick = () => {
-    if ($("action-candidates").querySelector("form")) return;
-    const row = el("li", "action-row");
-    $("action-candidates").append(row);
-    editLive(row, null, state.call_id);
-  };
   $("add-review-action").onclick = () => editSavedAction();
   $("make-preview").onclick = async () => {
     clearPlan();
@@ -456,7 +390,6 @@
   window.renderCallActions = (s) => {
     if (!s.actions) return;
     renderPrep(s);
-    renderLive(s);
     if (s.running || s.state === "stopping") {
       if (!$("saved-review").hidden) requestVersion += 1;
       $("saved-review").hidden = true;
@@ -469,7 +402,7 @@
       loadedCall = s.call_id;
       loadReview(s.call_id);
     }
-    $("actions-area").hidden = $("live-actions").hidden && $("saved-review").hidden;
+    $("actions-area").hidden = $("saved-review").hidden;
   };
   if (state) window.renderCallActions(state);
   loadClients();

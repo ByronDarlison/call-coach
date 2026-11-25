@@ -72,8 +72,8 @@ class OwnerCloseoutTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json().get("result")
 
-    async def start(self, client="sample"):
-        prep = await self.good("actions/client", client=client)
+    async def start(self, client="sample", participant=""):
+        prep = await self.good("actions/client", client=client, participant=participant)
         self.assertEqual(prep["client"], client)
         await self.good("dev-start", jev=False)
         return app.session.call_id
@@ -199,6 +199,45 @@ class OwnerCloseoutTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(updated["actions"][0]["needs_details"])
         removed = await self.good("actions/review-edit", call_id=call, id=action["id"], remove=True)
         self.assertEqual(removed["actions"], [])
+        self.assertEqual(self.client_file.read_text(), CLIENT)
+
+    async def test_stop_detects_commitments_with_owner_and_cited_speech(self):
+        call = await self.start(participant="Sam")
+        await self.add_line("You", "For example, I'll send a fake estimate by Friday.")
+        await self.add_line("Them", "If the timing works, I'll book a room by Friday.")
+        await self.add_line("You", "What could we take on before our next call?")
+        await self.add_line("Them", "I think I'd ask the team for feedback by next Friday.")
+        await self.add_line("You", "Perfect. Okay.")
+        await self.add_line("Them", "Can you send the workshop slides?")
+        await self.add_line("You", "Yes, I'll do that.")
+        await self.add_line("Them", "That works.")
+        await self.add_line("You", "So Jordan, what I'm going to do on Thursday is send the floor plan.")
+        await self.add_line("Them", "Okay.")
+        await self.add_line("You", "Okay, I'll call the venue at 4.15. Thanks.")
+        review = await self.save_review(call)
+        actions = review["actions"]
+        self.assertEqual([a["text"] for a in actions], [
+            "Ask the team for feedback by next Friday", "Send the workshop slides",
+            "Send the floor plan", "Call the venue at 4.15",
+        ])
+        self.assertEqual([a["owner"] for a in actions], ["Sam", "Byron", "Byron", "Byron"])
+        self.assertEqual(actions[1]["source"]["text"], "Yes, I'll do that.")
+        self.assertEqual(actions[1]["proposal_source"]["text"], "Can you send the workshop slides?")
+        self.assertEqual(self.client_file.read_text(), CLIENT)
+        plan = await self.preview(call, [a["id"] for a in actions])
+        self.assertEqual(self.client_file.read_text(), CLIENT)
+        await self.good("actions/approve", call_id=call, plan=plan["id"])
+        self.assertIn("Send the workshop slides", self.client_file.read_text())
+
+    async def test_stop_does_not_guess_the_other_owner(self):
+        call = await self.start()
+        await self.add_line("Them", "I'll send the workshop agenda by Friday.")
+        review = await self.save_review(call)
+        action, = review["actions"]
+        self.assertEqual(action["owner"], "")
+        self.assertTrue(action["needs_details"])
+        denied = await self.post("actions/preview", call_id=call, actions=[action["id"]])
+        self.assertEqual(denied.status_code, 400)
         self.assertEqual(self.client_file.read_text(), CLIENT)
 
     async def test_changed_target_retry_wrong_client_and_cancellation(self):

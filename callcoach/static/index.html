@@ -110,6 +110,7 @@
   [hidden] { display: none !important; }
   #client-prep, #actions-area { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 16px; }
   #client-prep { padding: 7px 16px; }
+  #call-participant { width: 8rem; }
   #carry { margin: 0 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
   #carry > summary { cursor: pointer; padding: 7px 10px; font-size: 13px; font-weight: 600; }
   #carry-summary-count { color: var(--muted); font-weight: 400; margin-left: 6px; }
@@ -151,6 +152,7 @@
     header h1 { margin: 0; overflow-wrap: anywhere; }
     header select { min-width: 0; width: 100%; text-overflow: ellipsis; }
     #recording, #meta { grid-column: 1 / -1; margin: 0; text-align: left; }
+    #call-participant { width: 6.5rem; }
     main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
     main > section { overflow: visible; }
     #actions-area, #carry-actions { max-height: none; }
@@ -174,6 +176,7 @@
   <div class="action-controls">
     <div class="action-controls" id="client-pick" hidden>
       <label>Client <select id="client-choice"><option value="__unset">Choose a client</option><option value="">No client</option></select></label>
+      <label>1:1 participant <input id="call-participant" class="action-field" maxlength="100"></label>
       <button id="confirm-client" disabled>Confirm client</button>
       <span id="client-status" class="action-note" role="status"></span>
     </div>
@@ -206,18 +209,11 @@
   </section>
 </main>
 <section id="actions-area" aria-label="Call actions and review" hidden>
-  <div id="live-actions" hidden>
-    <h2>Call actions</h2>
-    <p id="action-client" class="action-note"></p>
-    <ul id="action-candidates" class="action-list"></ul>
-    <button id="add-live-action" class="small">Add action</button>
-    <div id="readback" hidden><h3>Agreed actions to read back</h3><ol id="action-readback"></ol></div>
-  </div>
   <div id="saved-review" hidden>
     <h2>Review saved call</h2>
     <p id="review-status" class="action-note" role="status" aria-live="polite"></p>
     <div id="review-form" hidden>
-      <h3>Agreed on this call</h3>
+      <h3 id="review-heading">Commitments to review</h3>
       <ul id="review-actions" class="action-list"></ul>
       <details id="incomplete-actions" hidden><summary>Actions needing an owner or transcript line</summary><ul id="review-incomplete"></ul></details>
       <button id="add-review-action" class="small" hidden>Add missed commitment</button>
@@ -417,7 +413,8 @@ function renderHeader(s) {
   $("title").textContent = s.title || "Call Coach";
   const busy = s.state === "starting" || s.state === "stopping";
   $("start").disabled = s.running || busy || !s.questions.length || s.state === "save_failed" ||
-      s.actions?.prepared?.client !== $("client-choice").value;
+      s.actions?.prepared?.client !== $("client-choice").value ||
+      (s.actions?.prepared?.participant || "") !== $("call-participant").value.trim();
   $("stop").disabled = !(s.running || s.state === "save_failed");
   $("stop").textContent = s.state === "save_failed" ? "Try saving again" : "Stop";
   $("stop").classList.toggle("suggest", s.running && stopHint);

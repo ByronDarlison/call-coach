@@ -936,10 +936,8 @@ async def final_scores(timeout: float | None = None) -> str | None:
     """At Stop, revisit every open item: asked ones against their whole stretch, and listed questions and
     unasked items against the whole call too, since an answer often comes before the question is asked
     (or after the interviewer has moved on, or under another question). Both are read in overlapping chunks,
-    a few requests at a time. One pass over the bar in any chunk is enough. The lines of a question with
-    several are combined across chunks; its main point is not, so a long answer that only adds up across
-    chunks stays partial unless its lines add up (or one of its asks is clearly answered, see
-    apply_final_scores).
+    a few requests at a time. The parts of a multipart question can be completed across chunks.
+    A reply to only one of its asks is partial evidence.
 
     Whatever came back is applied even when the pass is cut short by the timeout or by failed requests.
     Returns None when every check got an answer, else a sentence for the call's problems."""
@@ -978,10 +976,10 @@ async def final_scores(timeout: float | None = None) -> str | None:
         apply_final_scores(open_, best, limits, source)
         for item in open_:
             if item.status == "answered":
-                # The whole question's best chunk, the chunk its "one of its asks" score came from, and every
-                # chunk a line score over the bar came from.
-                item.decision_lines = sorted(set(source.get(item.key, [])) | set(source.get(any_key(item.key), []))
-                                             | {i for p in part_lines(item) for i in p})
+                ids = {i for part in part_lines(item) for i in part}
+                item.decision_lines = sorted(ids if scored_parts(item) else set(source.get(item.key, [])))
+            elif item.partial_at_stop:
+                item.decision_lines = source.get(any_key(item.key), [])
     problems = []
     if late:
         problems.append(f"the time limit cut off {len(late)} of {len(jobs)} checks")
@@ -1433,6 +1431,7 @@ def set_state(key: str, state: str, actor: str, reason: str | None = None) -> It
         item.status, item.manual, item.decided_by, item.decided_at, item.skip_reason = "open", False, None, None, None
         item.high_passes, item.evidence_rev, item.scored_rev, item.counted_revs = 0, "", "", []
         item.pass_lines, item.decision_lines = [], []  # old evidence no longer supports anything
+        item.partial_at_stop = False
         if isinstance(item, Question):
             item.clear_parts()
         clear_scores()  # rescore on the next pass
@@ -1568,6 +1567,7 @@ def browser_actions() -> dict:
     """The owner page's separate projection. No transcript or private filing data enters MCP."""
     return {
         "hint": session.client_hint,
+        "participant_hint": closeout.participant_hint(session.title or ""),
         "prepared": session.preparation,
         "current": session.action_context if session.call_id else None,
         "error": session.closeout_problem,
@@ -1604,7 +1604,9 @@ async def api_action_client(request: Request) -> Response:
         key = body.get("client")
         prior = closeout.Sheet.read(key).open_actions() if key != "" else []
         session.preparation = closeout.new_context()
-        session.preparation.update(client=key, prior=prior)
+        participant = closeout.short(body.get("participant"), 100)
+        session.preparation.update(client=key, prior=prior,
+                                   participant=participant if closeout.named_owner(participant) else "")
         return session.preparation
 
     return await closeout_response(request, confirm, write=True)
@@ -1659,15 +1661,19 @@ def load_owner_review(call_id: str) -> dict:
     plan = review.get("plan")
     by_id = {a["id"]: a for a in review["candidates"]}
     actions = plan["actions"] if review["status"] == "filed" and plan else [
-        a for a in review["candidates"] if a["decision"] == "kept"
+        a for a in review["candidates"] if a["decision"] in closeout.IN_REVIEW
     ]
     lines = closeout.review_lines(call_id) if actions else {}
     described = []
     for action in actions:
-        line = action.get("line", by_id.get(action["id"], {}).get("line"))
+        original = by_id.get(action["id"], {})
+        line = action.get("line", original.get("line"))
         source = lines.get(line) if type(line) is int else None
+        proposal = original.get("proposal_line")
         described.append(dict(action, line=line, source=source,
-                              needs_details=not source or not closeout.named_owner(action["owner"])))
+                              proposal_source=lines.get(proposal),
+                              needs_details=not source or not closeout.named_owner(action["owner"])
+                              or (proposal is not None and proposal not in lines)))
     return {
         **{k: v for k, v in review.items() if k not in ("plan", "candidates", "approval_started")},
         "destination": plan["destination"] if review["status"] == "filed" and plan else None,
@@ -2082,6 +2088,7 @@ def invalidate(line: dict) -> None:
         if affected:
             item.high_passes, item.evidence_rev, item.scored_rev, item.pass_lines = 0, "", "", []
             item.counted_revs = []
+            item.partial_at_stop = False
             if isinstance(item, Question):
                 item.clear_parts()
     clear_scores()

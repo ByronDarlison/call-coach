@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import store
+from . import commitments, store
 
 CLIENT_KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 CLIENT_LINE = re.compile(r"^client:\s*([a-z0-9_-]+)\s*$", re.I)
@@ -23,6 +23,7 @@ ACTION_TAG = re.compile(r"\s*<!-- call-coach-action:([a-f0-9]{20}) -->")
 COLUMNS = ["Item", "Status", "Due", "Owner", "Source"]
 STATUSES = ("active", "awaiting_reply", "awaiting_review", "parked", "done")
 OPEN = STATUSES[:3]
+IN_REVIEW = ("kept", "detected")
 MAX_CLIENT_BYTES = 2 * 1024 * 1024
 DAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
 DUE = re.compile(
@@ -334,7 +335,13 @@ def normalize_action(data: dict, *, final: bool) -> dict:
 
 
 def new_context() -> dict:
-    return {"client": None, "prior": [], "chosen": [], "candidates": []}
+    return {"client": None, "prior": [], "chosen": [], "candidates": [], "participant": ""}
+
+
+def participant_hint(title: str) -> str:
+    """Prefill a 1:1 name the owner can confirm; never resolve a group from the client name."""
+    name = re.search(r"\b(?i:questions for|check-in with) ([A-Z][\w'’ .-]{0,49})(?=,|$)", title)
+    return name[1].strip() if name else ""
 
 
 def filed_marker(call_id: str) -> str:
@@ -400,13 +407,13 @@ def edit_review(call_id: str, body: dict) -> None:
     item = next((a for a in items if a["id"] == ident), None)
     prior = next((a for a in review["prior"] if a["id"] == ident), None)
     if body.get("remove"):
-        if not item or item["decision"] != "kept":
+        if not item or item["decision"] not in IN_REVIEW:
             raise ValueError("Choose an agreed action to remove.")
         item["decision"] = "dismissed"
     else:
         if ident is not None and not (item or prior):
             raise ValueError("Choose an action from this call.")
-        if not item and sum(a["decision"] == "kept" for a in items) >= 100:
+        if not item and sum(a["decision"] in IN_REVIEW for a in items) >= 100:
             raise ValueError("The review already has 100 agreed actions.")
         line = body.get("line")
         if type(line) is not int or line not in review_lines(call_id):
@@ -418,6 +425,8 @@ def edit_review(call_id: str, body: dict) -> None:
         if prior:
             revised["base"] = prior["base"]
         if item:
+            if item.get("line") != line:
+                item.pop("proposal_line", None)
             item.update(revised)
         else:
             items.append(revised)
@@ -485,8 +494,35 @@ def prepare_review(record: dict) -> None:
     if review_file(call_id).is_file():
         return
     context = record.get("action_context") or new_context()
+    drafts = [item for item in context["candidates"] if item["decision"] in ("kept", "dismissed")]
+    day = date.fromisoformat(record["started"][:10])
+    shown = {(item.get("line"), item["kind"]) for item in drafts}
+    occupied = {item["id"] for item in drafts}
+    seen = set()
+    for line, phrase, proposal in commitments.detect(record.get("lines", [])):
+        if len(drafts) >= 100 or (line["id"], "new") in shown:
+            continue
+        owner = "Byron" if line["speaker"] == "You" else context.get("participant", "")
+        text, due = deadline(short(phrase), day)
+        words = frozenset(action_words(text))
+        if not words or (owner, words) in seen:
+            continue
+        old = match_prior(text, context["prior"])
+        if old:
+            if not due or due == old["due"] or old["id"] in occupied:
+                continue
+            action = dict(old, due=due, kind="update")
+        else:
+            action = {"id": action_id(f"{call_id}:stop:{line['id']}"), "text": text[0].upper() + text[1:],
+                      "owner": owner, "due": due, "status": "active", "kind": "new"}
+        action.update(line=line["id"], speaker=line["speaker"], decision="detected")
+        if proposal is not None:
+            action["proposal_line"] = proposal
+        occupied.add(action["id"])
+        seen.add((owner, words))
+        drafts.append(action)
     review = {**context, "call_id": call_id, "date": record["started"][:10],
-              "title": record["title"], "recap": "", "status": "pending",
+              "title": record["title"], "recap": "", "status": "pending", "candidates": drafts,
               "findings": improvement_findings(record, context)}
     save_review(review)
 
@@ -502,16 +538,21 @@ def preview(call_id: str, recap: str, raw_actions) -> dict:
     ids = [row.get("id") if isinstance(row, dict) else row for row in raw_actions]
     if any(not isinstance(ident, str) for ident in ids) or len(set(ids)) != len(ids):
         raise ValueError("An action appears more than once in the review.")
-    agreed = {a["id"]: a for a in review["candidates"] if a["decision"] == "kept"}
+    agreed = {a["id"]: a for a in review["candidates"] if a["decision"] in IN_REVIEW}
     if set(ids) != set(agreed):
         raise ValueError("Review every agreed action before previewing the file.")
     actions = []
     lines = review_lines(call_id)
+    evidence_ids = set()
     for ident in ids:
         item = agreed[ident]
         line = item.get("line")
         if not named_owner(item["owner"]) or type(line) is not int or line not in lines:
             raise ValueError("Give every agreed action a named owner and a transcript line.")
+        proposal = item.get("proposal_line")
+        if proposal is not None and proposal not in lines:
+            raise ValueError("The request for an agreed action changed. Review the transcript line.")
+        evidence_ids.update([line] if proposal is None else [line, proposal])
         actions.append(dict(normalize_action(item, final=True), line=line))
     recap = short(recap, 800) or short(" ".join(f"{a['owner']}: {a['text']}" for a in actions), 800)
     recap = recap or "No agreed actions recorded."
@@ -519,7 +560,7 @@ def preview(call_id: str, recap: str, raw_actions) -> dict:
     changed = sheet.with_review(review, recap, actions)
     plan = {"before": digest(sheet.text), "after": digest(changed), "recap": recap, "actions": actions,
             "destination": str(sheet.path), "call_id": call_id,
-            "evidence": {str(a["line"]): digest(json.dumps(lines[a["line"]], sort_keys=True)) for a in actions}}
+            "evidence": {str(line): digest(json.dumps(lines[line], sort_keys=True)) for line in evidence_ids}}
     plan["id"] = digest(json.dumps(plan, sort_keys=True))
     review["plan"] = plan
     review.pop("approval_started", None)

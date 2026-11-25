@@ -1,5 +1,5 @@
 """The last check at Stop (issue 14): it scores every open item one at a time, keeps what came back when it is
-cut short and says so, ticks a question when one of its asks is clearly answered anywhere in the call, and
+cut short and says so, marks partial evidence when one of its asks is clearly answered, and
 never ticks an item the questions file marks "(Tick by hand.)"."""
 
 import asyncio
@@ -55,13 +55,25 @@ class ByHandTests(unittest.TestCase):
 
 
 class AnyAskTests(unittest.TestCase):
-    def test_one_ask_clearly_answered_anywhere_ticks_at_stop_asked_or_not(self):
+    def test_one_ask_clearly_answered_anywhere_stays_partial(self):
         q = parse_questions(LIST).questions[0]
         apply_final_scores([q], {"1": (0.3, None), any_key("1"): (0.6, None)}, LIMITS)
         self.assertEqual(q.status, "open")
         apply_final_scores([q], {"1": (0.3, None), any_key("1"): (LIMITS["stop_any"], None)}, LIMITS)
-        self.assertEqual((q.status, q.decided_by), ("answered", "jev at stop"))
-        self.assertEqual(q.decision_score, LIMITS["stop_any"])
+        self.assertEqual((q.status, q.decided_by), ("open", None))
+        self.assertTrue(q.partial)
+
+    def test_whole_score_cannot_hide_a_missing_part(self):
+        q = parse_questions(LIST).questions[2]
+        q.asked = True
+        one_part = {"3": (0.99, None), part_key("3", 0): (0.99, None), part_key("3", 1): (0.12, None)}
+        apply_scores([q], one_part, {"3": "a"}, LIMITS)
+        self.assertEqual(q.status, "open")
+        apply_final_scores([q], one_part, LIMITS)
+        self.assertEqual(q.status, "open")
+        self.assertTrue(q.partial)
+        apply_final_scores([q], {part_key("3", 1): (0.99, None)}, LIMITS)
+        self.assertEqual(q.status, "answered")
 
     def test_the_stop_question_is_asked_only_at_stop(self):
         q = parse_questions(LIST).questions[0]
@@ -108,7 +120,7 @@ class StopPassTests(unittest.IsolatedAsyncioTestCase):
                 return {i.key: (0.1, None) for i in items} | {any_key(i.key): (0.9, None) for i in items}
         app.jev = Slow()
         problem = await app.final_scores(timeout=0.5)
-        self.assertEqual(s.questions[0].decided_by, "jev at stop")
+        self.assertTrue(s.questions[0].partial)
         self.assertEqual(s.questions[1].status, "open")  # by hand, whatever the score
         self.assertEqual(s.questions[2].status, "open")
         self.assertIn("time limit", problem)

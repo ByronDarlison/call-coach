@@ -159,7 +159,7 @@ class PartTests(unittest.TestCase):
         self.assertEqual(list(JevClient._score_questions(one, False)), ["a1"])
         self.assertEqual(list(JevClient._score_questions(several, False)), ["a2", "a2p0", "a2p1", "a2p2"])
 
-    def test_two_of_three_lines_answered_twice_ticks_during_the_call(self):
+    def test_two_of_three_lines_answered_stays_partial_during_the_call(self):
         scores = {"2": (0.12, None), part_key("2", 0): (0.5, None), part_key("2", 1): (0.58, None),
                   part_key("2", 2): (0.1, None)}
         apply_scores([self.q], scores, {"2": "a"}, LIMITS)
@@ -168,17 +168,22 @@ class PartTests(unittest.TestCase):
         apply_scores([self.q], scores, {"2": "a"}, LIMITS)
         self.assertEqual(self.q.status, "open")  # ...nor the same evidence again
         apply_scores([self.q], scores, {"2": "b"}, LIMITS)
-        self.assertTrue(self.q.answered)
+        self.assertFalse(self.q.answered)
         self.assertEqual(self.q.parts_answered, 2)
+        apply_scores([self.q], {part_key("2", 2): (0.8, None)}, {"2": "c"}, LIMITS)
+        self.assertTrue(self.q.answered)
 
     def test_one_line_well_over_the_bar_counts_at_once(self):
         scores = {"2": (0.1, None), part_key("2", 0): (0.7, None), part_key("2", 1): (0.65, None)}
         apply_scores([self.q], scores, {"2": "a"}, LIMITS)
-        self.assertTrue(self.q.answered)
+        self.assertEqual(self.q.parts_answered, 2)
+        self.assertFalse(self.q.answered)
 
     def test_at_stop_lines_from_anywhere_in_the_call_add_up(self):
         apply_final_scores([self.q], {"2": (0.12, None), part_key("2", 0): (0.5, None),
                                       part_key("2", 2): (0.58, None)}, LIMITS)
+        self.assertTrue(self.q.partial)
+        apply_final_scores([self.q], {part_key("2", 1): (0.55, None)}, LIMITS)
         self.assertEqual(self.q.decided_by, "jev at stop")
 
     def test_one_line_of_three_is_partly_answered(self):
@@ -243,10 +248,10 @@ class PartEvidenceTests(unittest.IsolatedAsyncioTestCase):
                    line(4, "Them", "Self-serve stays on."), line(5, "You", "Right.")]
         app.mark_asked("2", s.lines[2])
         q = s.questions[1]
-        app.decide([q], {"2": (0.1, None), **parts(0.5, 0.55, 0.1)}, {"2": "long"}, s.lines[0:6])
+        app.decide([q], {"2": (0.1, None), **parts(0.5, 0.55, 0.57)}, {"2": "long"}, s.lines[0:6])
         self.assertEqual(q.status, "open")  # one pass per line so far
         # A delayed match shortened the stretch: the second pass sees only lines 2 and 3.
-        app.decide([q], {"2": (0.1, None), **parts(0.5, 0.55, 0.1)}, {"2": "short"}, s.lines[2:4])
+        app.decide([q], {"2": (0.1, None), **parts(0.5, 0.55, 0.57)}, {"2": "short"}, s.lines[2:4])
         self.assertTrue(q.answered)
         self.assertIn(0, q.decision_lines)
         s.lines[0]["text"] = "We have not talked to anyone yet."  # outside the stretch the tick now rests on
@@ -266,7 +271,7 @@ class PartEvidenceTests(unittest.IsolatedAsyncioTestCase):
                 ids = [l["id"] for l in lines]
                 hit = 0.6 if 0 in ids else 0.1
                 out = {i.key: (0.1, None) for i in items}
-                out.update(parts(0.1, hit, hit))
+                out.update(parts(0.6, hit, hit))
                 return out
         app.jev = Outside()
         await app.final_scores()
@@ -286,7 +291,7 @@ class AutoTests(unittest.TestCase):
         s.lines = [line(0, "You", "What did the trade show teach you?"), line(1, "Them", "Plenty.")]
         app.mark_asked("2", s.lines[0])
         q = s.questions[1]
-        app.decide([q], {"2": (0.1, None), **parts(0.7, 0.7, 0.0)}, {"2": "a"}, s.lines)
+        app.decide([q], {"2": (0.1, None), **parts(0.7, 0.7, 0.7)}, {"2": "a"}, s.lines)
         self.assertTrue(q.answered)
         app.set_state("2", "auto", "you")
         self.assertEqual((q.part_best, q.part_hits, q.part_revs, q.part_lines, q.parts_answered), ([], [], [], [], 0))
@@ -397,7 +402,7 @@ class KeptScoreEvidenceTests(unittest.TestCase):
                    line(2, "Them", "More on that later."), line(3, "You", "Sure."),
                    line(4, "You", "What did the trade show teach you?"), line(5, "Them", "Not much more.")]
         q = s.questions[1]
-        app.decide([q], {"2": (0.1, None), **parts(0.7, 0.7, 0.1)}, {"2": "window"}, s.lines[0:4])
+        app.decide([q], {"2": (0.1, None), **parts(0.7, 0.7, 0.7)}, {"2": "window"}, s.lines[0:4])
         self.assertEqual(q.status, "open")  # 0.7 is under the 0.9 bar for a question not asked yet
         app.mark_asked("2", s.lines[4])  # the match lands late; the stretch starts at line 4
         app.decide([q], {"2": (0.1, None), **parts(0.1, 0.1, 0.1)}, {"2": "stretch"}, s.lines[4:6])
@@ -578,12 +583,12 @@ class LinesWithoutMainScoreTests(unittest.IsolatedAsyncioTestCase):
         self.q.asked = True
 
     def test_during_the_call(self):
-        self.assertTrue(apply_scores([self.q], parts(0.7, 0.7, 0.1), {"2": "a"}, LIMITS))
+        self.assertTrue(apply_scores([self.q], parts(0.7, 0.7, 0.7), {"2": "a"}, LIMITS))
         self.assertTrue(self.q.answered)
         self.assertEqual(self.q.decision_score, 0.7)
 
     def test_at_stop(self):
-        apply_final_scores([self.q], parts(0.5, 0.5, 0.1), LIMITS)
+        apply_final_scores([self.q], parts(0.5, 0.5, 0.5), LIMITS)
         self.assertEqual(self.q.decided_by, "jev at stop")
 
     def test_manual_and_ticked_items_are_still_left_alone(self):
