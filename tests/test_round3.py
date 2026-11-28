@@ -140,7 +140,7 @@ class CacheAndValidationTests(unittest.IsolatedAsyncioTestCase):
     async def test_an_empty_answer_is_a_failure(self):
         jev = jev_with(lambda r: httpx.Response(200, json={"answers": {"a1": {}}, "usage": {"input_tokens": 5}}))
         scores = await jev.score([line(0, "Them", "x")], parse_questions(SAMPLE).questions[:1], with_fit=False)
-        self.assertEqual(scores, {"1": (None, None)})
+        self.assertEqual(scores, {"1/scope": (None, None), "1": (None, None)})
         self.assertEqual(jev.health.state, "degraded")
 
     async def test_failed_latest_talk_scoring_is_tried_again(self):
@@ -204,7 +204,7 @@ class ByteLimitTests(unittest.TestCase):
         state = "Interview transcript. " + app.turns_json([line(i, "Them", "日本語" * 400) for i in range(40)])
         self.assertLessEqual(utf16_units(state), MAX_STATE_UNITS)
         batches = jev._batches(items, state, with_fit=True)
-        self.assertEqual(sum(len(b) for b in batches), 600)  # an answer and a fit question for each
+        self.assertEqual(sum(len(b) for b in batches), 900)  # an answer and a fit question for each
         for questions in batches:
             size = request_size({"model": "jev-latest", "state": state, "questions": questions})
             self.assertLessEqual(size["bytes"], MAX_BODY_BYTES)

@@ -52,7 +52,7 @@ class Scripted:
         await asyncio.sleep(0)
         out = {}
         for n in names:
-            value = self.answer(n, purpose)
+            value = 1.0 if n.startswith("v") else self.answer(n, purpose)
             if value is not None:
                 out[n] = value
         return scores_from_names(items, out, with_fit)

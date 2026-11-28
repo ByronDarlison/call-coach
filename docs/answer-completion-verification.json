@@ -1,0 +1,45 @@
+{
+  "date": "2026-11-28",
+  "scoring_version": "2026-11-28.1",
+  "cases": [
+    {
+      "case": "future_count",
+      "scope": 0.03,
+      "pass": true
+    },
+    {
+      "case": "plan_date",
+      "scope": 0.14,
+      "pass": true
+    },
+    {
+      "case": "matching_count",
+      "scope": 0.99,
+      "pass": true
+    },
+    {
+      "case": "correction",
+      "score": 0.98,
+      "line_id": 1,
+      "pass": true
+    },
+    {
+      "case": "unrelated",
+      "score": 0.01,
+      "line_id": null,
+      "pass": true
+    }
+  ],
+  "requests": 5,
+  "input_tokens": 3490,
+  "scope": "Neutral examples only; not an accuracy benchmark.",
+  "full_suite": {
+    "tests": 211,
+    "result": "pass"
+  },
+  "focused_regressions": {
+    "tests": 22,
+    "result": "pass"
+  },
+  "fix_removal_proof": "Both regression classes fail with their corresponding fix disabled in memory."
+}

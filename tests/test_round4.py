@@ -101,7 +101,8 @@ class WindowBoundaryTests(unittest.IsolatedAsyncioTestCase):
             async def score(self, lines, items, **k):
                 seen.append(k.get("purpose", "answers"))
                 from callcoach.jev import part_key, scored_parts
-                out = {i.key: (0.99, 0.1) for i in items}  # every piece answered, as a full reply has
+                out = {i.key: (0.99, 0.1) for i in items}
+                out.update({i.key + "/scope": (1.0, None) for i in items})  # every piece answered, as a full reply has
                 out.update({part_key(i.key, n): (0.99, None) for i in items for n in range(len(scored_parts(i)))})
                 return out
         app.jev = Scores()

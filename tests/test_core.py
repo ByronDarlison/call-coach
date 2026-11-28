@@ -138,7 +138,7 @@ class JevResponseTests(unittest.IsolatedAsyncioTestCase):
         jev = self.client(handler)
         qs = parse_questions(SAMPLE).questions[:2]
         scores = await jev.score([line(0, "Them", "x")], qs, with_fit=False)
-        self.assertEqual(scores, {"1": (None, None), "2": (None, None), "2/p0": (None, None), "2/p1": (None, None)})
+        self.assertEqual(scores, {"1/scope": (None, None), "2/scope": (None, None), "1": (None, None), "2": (None, None), "2/p0": (None, None), "2/p1": (None, None)})
         self.assertEqual(jev.usage()["input_tokens"], 100)
 
     async def test_a_choice_not_on_the_list_is_unknown_not_off_list(self):

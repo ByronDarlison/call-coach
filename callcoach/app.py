@@ -42,7 +42,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from . import security, store
 from .audio import Pipeline, Segment
 from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
-                  score_names, scored_parts, scores_from_names, thresholds, turns_json)
+                  score_names, scored_parts, scores_from_names, thresholds, turns_json, by_hand)
 from .doctor import model_path
 from .questions import (MAX_FILE_BYTES, Followup, Item, Question, parse_questions, render_results,
                         render_transcript)
@@ -768,6 +768,74 @@ def stretch_start(item: Item) -> int | None:
     return item.asked_line
 
 
+async def reconsider_answers(max_items: int | None = 4) -> bool:
+    """Bounded review of new speech after automatic ticks, including when no questions remain open."""
+    check = getattr(jev, "contradiction", None)
+    if check is None:
+        return False
+    cache.pop("answer_review_blocked", None)
+    seen = cache.setdefault("answer_reviews", {})
+    candidates = []
+    for item in session.items():
+        if item.status != "answered" or item.manual or by_hand(item) or item.decided_by not in ("jev", "jev at stop"):
+            continue
+        if not item.decision_lines:
+            continue
+        last = max(item.decision_lines)
+        cursor = seen.get((item.key, tuple(item.decision_lines)), last)
+        # Do not advance past pending screening: it may later reveal a correction.
+        pending = [l["id"] for l in session.lines if min(item.decision_lines) <= l["id"] <= last
+                   and not l.get("screened") and not l.get("failed") and not l.get("suspect")]
+        if pending:
+            cache["answer_review_blocked"] = True
+            cursor = min(cursor, min(pending) - 1)
+            seen[(item.key, tuple(item.decision_lines))] = cursor
+        later = []
+        for turn in session.lines:
+            if turn["id"] <= cursor:
+                continue
+            if not turn.get("screened") and not turn.get("failed") and not turn.get("suspect"):
+                cache["answer_review_blocked"] = True
+                break
+            if usable(turn):
+                later.append(turn)
+            if len(later) >= WINDOW_LINES:
+                break
+        if later and any(l["speaker"] == "Them" for l in later):
+            candidates.append((cursor, item, later))
+    candidates.sort(key=lambda c: c[0])
+    changed = False
+    for _, item, later in candidates[:max_items] if max_items is not None else candidates:
+        call, generation = session.call_id, scoring_generation
+        key = (item.key, tuple(item.decision_lines))
+        accepted = [l for l in session.lines if l["id"] in item.decision_lines and usable(l)]
+        result = await check(item, accepted, later)
+        score = result.get("score") if isinstance(result, dict) else result
+        correction = result.get("line_id") if isinstance(result, dict) else None
+        if call != session.call_id or generation != scoring_generation:
+            continue
+        if item.manual or item.status != "answered" or tuple(item.decision_lines) != key[1]:
+            continue
+        if score is None:
+            cache["answer_review_failed"] = True
+            continue  # retry a failed check; never interpret a failure as a contradiction
+        seen[key] = later[-1]["id"]
+        if score < 0.9:
+            continue
+        item.status, item.decided_by, item.decided_at, item.decision_score = "open", None, None, None
+        valid_ids = {l["id"] for l in later if l["speaker"] == "Them"}
+        item.review_after = correction if correction in valid_ids else later[-1]["id"]
+        item.high_passes, item.best_score, item.answered_score = 0, 0.0, 0.0
+        item.evidence_rev, item.scored_rev, item.counted_revs = "", "", []
+        item.decision_lines, item.pass_lines = [], []
+        if isinstance(item, Question):
+            item.clear_parts()
+        clear_scores()  # discard old positive evidence and invalidate in-flight scoring
+        seen = cache.setdefault("answer_reviews", {})
+        changed = True
+    return changed
+
+
 async def score_pass(now: float | None = None) -> bool:
     """One scoring pass. Returns True when a tick or the next pick changed.
 
@@ -778,11 +846,12 @@ async def score_pass(now: float | None = None) -> bool:
     no pass: passes count once per evidence revision, for the whole question and for each of its lines."""
     session.refresh_stretches()
     before = session.next_item()[0]
+    changed = await reconsider_answers()
     if not open_items() or not session.lines:
-        return False
+        return changed
     now = time.monotonic() if now is None else now
     call = session.call_id
-    changed = apply_cached()
+    changed |= apply_cached()
     window, window_rev, unasked = current_window(open_items())
     if unasked and window and missing(window_rev, unasked, True) \
             and now - cache.get("window_at", -1e9) >= WINDOW_EVERY:
@@ -809,7 +878,8 @@ async def score_pass(now: float | None = None) -> bool:
         if kept:  # apply now, before the next wait can change this evidence again
             session.refresh_stretches()
             now_items = [i for i in items if i.status == "open" and not i.manual
-                         and revision(evidence_lines(stretch_start(i), i.stretch_end)) == rev]
+                         and revision(evidence_lines(i.review_after + 1, None) if i.review_after is not None
+                                      else evidence_lines(stretch_start(i), i.stretch_end)) == rev]
             changed |= apply_stretch(rev, lines, now_items)
     changed |= apply_cached()
     # Keep the answers for the evidence in use now and for the most recent other evidence (a stretch can close
@@ -883,7 +953,8 @@ def stretch_groups(open_: list[Item]) -> dict[str, tuple[list[dict], list[Item]]
     for item in open_:
         if item.asked_line is None:
             continue
-        lines = evidence_lines(stretch_start(item), item.stretch_end)
+        lines = (evidence_lines(item.review_after + 1, None) if item.review_after is not None
+                 else evidence_lines(stretch_start(item), item.stretch_end))
         if lines:
             groups.setdefault(revision(lines), (lines, []))[1].append(item)
     return groups
@@ -934,6 +1005,22 @@ async def final_scores(timeout: float | None = None) -> str | None:
 
     Whatever came back is applied even when the pass is cut short by the timeout or by failed requests.
     Returns None when every check got an answer, else a sentence for the call's problems."""
+    started = time.monotonic()
+    try:
+        async def drain_reviews():
+            cache.pop("answer_review_failed", None)
+            while True:
+                before = dict(cache.get("answer_reviews", {}))
+                changed = await reconsider_answers(max_items=None)
+                if not changed and before == cache.get("answer_reviews", {}):
+                    break
+        await asyncio.wait_for(drain_reviews(), timeout=timeout)
+        if cache.get("answer_review_failed") or cache.get("answer_review_blocked"):
+            return "The last contradiction check at Stop was incomplete; review automatic ticks by hand."
+    except asyncio.TimeoutError:
+        return "The last contradiction check at Stop was incomplete; review automatic ticks by hand."
+    if timeout is not None:
+        timeout = max(0.0, timeout - (time.monotonic() - started))
     session.refresh_stretches()
     open_ = [i for i in session.items() if i.status == "open" and not i.manual]
     best: dict[str, tuple[float | None, None]] = {}
@@ -953,6 +1040,11 @@ async def final_scores(timeout: float | None = None) -> str | None:
             scores = await jev.score(part, items, with_fit=False, purpose="final", any_ask=True)
         if any(v[0] is None for v in scores.values()):
             unanswered += 1  # a failed request (or part of one): what did come back still counts
+        # Never combine a high answer from one chunk with scope validation from another.
+        for item in items:
+            scope = scores.get(item.key + "/scope")
+            if scope is not None and (scope[0] is None or scope[0] < 0.9):
+                return
         for key, (answered, _) in scores.items():
             if answered is not None and (best.get(key, (None,))[0] or -1) < answered:
                 best[key], source[key] = (answered, None), [l["id"] for l in part]
