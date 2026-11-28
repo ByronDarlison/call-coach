@@ -57,11 +57,11 @@ In Chrome you can install the page as an app (the install icon in the address ba
 
 ## Review a call
 
-Open **Scoring evidence** beside an automatic tick to see timestamped excerpts from the turns used in scoring. The excerpts come from the scoring window and can include surrounding context. The checklist and saved results show known parts that still need confirmation.
+Open **Scoring evidence** beside an automatic tick to see timestamped excerpts from the turns used in scoring. The excerpts come from the scoring window and can include surrounding context. The checklist and saved results show known parts that still need confirmation. For explicit conversation-count questions, the evidence must contain a completed conversation count or a direct count in response to the question. Outreach totals and bookings cannot satisfy that check. Old automatic checkmarks without that evidence show **Needs confirmation** when reopened.
 
 Call Coach flags conflicting explicit dates when the surrounding event wording matches. It also flags a weekday that disagrees with its date. In the transcript, confirm the wording or enter a correction for that occurrence. The app keeps the original wording and rechecks automatic decisions from the edited turn.
 
-When the transcript contains an explicit change to an identifiable event, related preparation questions can show a plan review. Choose **Keep**, **Defer**, or **Skip**. Deferred questions leave the active queue and can be resumed. Open **Saved calls** to review earlier decisions or make corrections. The review tools work locally and use explicit English dates and event wording.
+When the transcript contains an explicit change to an identifiable event, related preparation questions can show a plan review. A day-only reference such as “cancel the 10th” needs one unambiguous dated preparation item. Choose **Keep**, **Defer**, or **Skip**. Deferred questions leave the active queue and can be resumed. Open **Saved calls** to review earlier decisions or make corrections. The review tools work locally and use explicit English dates and event wording.
 
 ## Questions file
 

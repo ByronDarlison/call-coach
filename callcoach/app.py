@@ -41,7 +41,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 
 from . import security, store
 from .audio import Pipeline, Segment
-from .review import DATE, answer_review, date_reviews, date_value, plan_review
+from .review import DATE, answer_review, date_reviews, date_value, plan_review, plan_review_dates
 from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
                   score_names, scored_parts, scores_from_names, thresholds, turns_json, by_hand)
 from .doctor import model_path
@@ -244,7 +244,8 @@ class Session:
 
     # ---------- snapshots ----------
 
-    def item_view(self, item: Item, review_lines: list[dict] | None = None) -> dict:
+    def item_view(self, item: Item, review_lines: list[dict] | None = None,
+                  plan_dates: dict[int, list[str]] | None = None) -> dict:
         view = {"key": item.key, "text": item.text, "status": item.status, "answered": item.answered,
                 "asked": item.asked, "partial": item.partial, "manual": item.manual,
                 "decided_by": item.decided_by, "answered_score": round(item.answered_score, 2),
@@ -256,7 +257,7 @@ class Session:
             view.update(source=item.source, asked_live=item.asked_live, from_line=item.from_line)
         if review_lines is not None:
             year = self.started.year if self.started else None
-            view.update(answer_review(item, self.lines), plan_review=plan_review(item, review_lines, year))
+            view.update(answer_review(item, self.lines), plan_review=plan_review(item, review_lines, year, plan_dates))
         return view
 
     def current_view(self) -> dict | None:
@@ -274,6 +275,7 @@ class Session:
         # Local UI review can also run without Jev. Exclude turns the screen flagged.
         review_lines = ([line for line in self.lines if not line.get("suspect") and not line.get("failed")]
                         if with_review else None)
+        plan_dates = plan_review_dates(self.items(), self.started.year) if with_review and self.started else None
         snap = {
             "version": self.version, "call_id": self.call_id, "title": self.title,
             "file": str(self.questions_path) if self.questions_path else None,
@@ -285,9 +287,9 @@ class Session:
                      **(nxt.guide() if isinstance(nxt, Question) else {})} if nxt else None,
             "current": self.current_view(),
             "notices": self.notices,
-            "questions": [dict(self.item_view(q, review_lines), number=q.number, section=q.section,
-                               followups=[self.item_view(f, review_lines) for f in q.followups]) for q in self.questions],
-            "loose_followups": [self.item_view(f, review_lines) for f in self.loose],
+            "questions": [dict(self.item_view(q, review_lines, plan_dates), number=q.number, section=q.section,
+                               followups=[self.item_view(f, review_lines, plan_dates) for f in q.followups]) for q in self.questions],
+            "loose_followups": [self.item_view(f, review_lines, plan_dates) for f in self.loose],
             "usage": jev.usage() if jev else self.usage,
             "sends_text_to": jev_destination(),
             "recording_audio": os.environ.get("CALL_COACH_DEBUG_AUDIO"),
@@ -1719,7 +1721,8 @@ async def api_review_plan(request: Request) -> Response:
             require_reviewable(body.get("call_id", ""))
             item = session.find(str(body.get("key", "")))
             turns = [turn for turn in session.lines if not turn.get("suspect") and not turn.get("failed")]
-            suggestion = plan_review(item, turns, session.started.year)
+            year = session.started.year
+            suggestion = plan_review(item, turns, year, plan_review_dates(session.items(), year))
             action = body.get("action")
             if not suggestion or suggestion["id"] != body.get("line") or suggestion["text"] != body.get("text"):
                 raise RuntimeError("This plan suggestion changed. Review the current wording.")

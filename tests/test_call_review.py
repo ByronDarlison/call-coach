@@ -39,6 +39,50 @@ class ReviewTests(unittest.TestCase):
         moved = line(2, "You", "Let's cancel the December 1 session.")
         self.assertEqual(plan_review(dated, [moved], 2026)["id"], 2)
 
+    def test_bare_day_flags_only_one_unambiguous_preparation_item(self):
+        s = fresh_session()
+        s.started = START
+        s.questions = parse_questions(
+            "- Who is attending the Dec. 10th workshop?\n- Who is attending the Dec. 11 session?").questions
+        s.lines = [line(0, "You", "All right, so let’s cancel the 10th, tell the venue. Maybe we can meet later.")]
+        first, second = s.snapshot()["questions"]
+        self.assertEqual(first["plan_review"]["id"], 0)
+        self.assertIsNone(second["plan_review"])
+        self.assertEqual(first["status"], "open")
+        s.questions = parse_questions(
+            "- Who is attending the Dec. 10th workshop?\n- Who is attending the January 10 course?").questions
+        self.assertTrue(all(q["plan_review"] is None for q in s.snapshot()["questions"]))
+
+    def test_ordinal_plan_keeps_tentative_or_interrogative_language_unflagged(self):
+        s = fresh_session()
+        s.started = START
+        s.questions = parse_questions("- Who attends the Dec. 10 workshop?").questions
+        for text in ("Should we cancel the 10th?", "Let's cancel the 10th?",
+                     "Let's cancel the 10th, if we can't get a room.",
+                     "Let's cancel the 10th, maybe."):
+            with self.subTest(text=text):
+                s.lines = [line(0, "You", text)]
+                self.assertIsNone(s.snapshot()["questions"][0]["plan_review"])
+        s.lines = [line(0, "You", "Let's cancel the Dec. 10 workshop. Could we meet later?")]
+        self.assertEqual(s.snapshot()["questions"][0]["plan_review"]["id"], 0)
+
+    def test_saved_tick_warns_when_its_excerpt_only_supports_outreach(self):
+        s = fresh_session()
+        q, = s.questions = parse_questions("- How many prospects have you talked to?").questions
+        q.decide("answered", "jev")
+        q.decision_lines = [0, 1]
+        s.lines = [line(0, "You", "How many did you contact?"), line(1, "Them", "I contacted twenty."),
+                   line(2, "You", "How many did you speak with?"), line(3, "Them", "I would say two.")]
+        older = s.snapshot()["questions"][0]
+        self.assertTrue(older["answered"])
+        self.assertEqual(older["evidence"], [])
+        self.assertEqual(older["missing"], ["Conversation count in the scoring evidence"])
+        self.assertIn("Needs confirmation: Conversation count", render_results("Call", START, [q], [], transcript=s.lines))
+        q.decision_lines = [0, 1, 2, 3]
+        corrected = s.snapshot()["questions"][0]
+        self.assertEqual([t["id"] for t in corrected["evidence"]], [3])
+        self.assertEqual(corrected["missing"], [])
+
     def test_live_and_saved_evidence_disappears_after_reopening(self):
         s = fresh_session()
         q = s.questions[0]
@@ -175,3 +219,13 @@ class ReviewRoutesTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/api/set", json={"call_id": "earlier-call", "key": "1", "state": "answered"})
         self.assertEqual(response.status_code, 400)
         self.assertEqual(self.s.questions[0].status, "open")
+
+    async def test_ordinal_suggestion_can_be_deferred_after_reopening_a_saved_call(self):
+        self.s.questions = parse_questions("- Who attends the Dec. 10 workshop?").questions
+        self.s.lines = [line(0, "You", "All right, so let's cancel the 10th, tell the venue.")]
+        await app.save_call()
+        self.assertEqual((await self.post("open")).status_code, 200)
+        suggestion = app.session.snapshot()["questions"][0]["plan_review"]
+        response = await self.post("plan", key="1", action="defer", line=suggestion["id"], text=suggestion["text"])
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(app.session.questions[0].status, "deferred")
