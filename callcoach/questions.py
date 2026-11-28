@@ -6,6 +6,8 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
+from .review import answer_review
+
 LIST_ITEM = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+?)\s*$")
 HEADING = re.compile(r"^\s*(#{1,6})\s+(.+?)\s*#*\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
@@ -19,7 +21,7 @@ MAX_NOTE_CHARS = 2000  # per question: the notes and opening lines together
 class Item:
     """Shared fields for questions and follow-ups.
 
-    status: "open", "answered" or "skipped". Who decided is in decided_by ("jev", "jev at stop", "you", "ai");
+    status: "open", "answered", "skipped" or "deferred". Who decided is in decided_by ("jev", "jev at stop", "you", "ai");
     manual means a person or the AI decided, and Jev leaves the item alone until it is set back to automatic.
     """
 
@@ -43,6 +45,7 @@ class Item:
     decided_at: str | None = None
     decision_score: float | None = None
     skip_reason: str | None = None
+    plan_review: dict | None = None
     review_after: int | None = None  # superseded evidence before this turn cannot tick it again
 
     @property
@@ -84,13 +87,14 @@ class Question(Item):
     part_hits: list[int] = field(default_factory=list)  # passes over the bar per line, on different evidence
     part_revs: list[str] = field(default_factory=list)  # the evidence last counted per line (a record)
     part_counted: list[list[str]] = field(default_factory=list)  # per line: every evidence counted, once each
+    part_covered: list[int] | None = None  # exact part indices, unavailable in older saves
     parts_answered: int = 0  # lines that count as answered
     part_lines: list[list[int]] = field(default_factory=list)  # per line: transcript ids its scores over the bar came from
 
     def clear_parts(self) -> None:
         """Forget every line score (a correction or a hand-back to Jev): they rest on old evidence."""
         self.part_best, self.part_hits, self.part_revs, self.part_lines, self.parts_answered = [], [], [], [], 0
-        self.part_counted = []
+        self.part_counted, self.part_covered = [], None
 
     @property
     def parts_total(self) -> int:
@@ -199,6 +203,8 @@ def _mark(item: Item) -> str:
 
 
 def _note(item: Item) -> str:
+    if item.status == "deferred":
+        return " *(deferred)*"
     if item.skipped:
         return " *(skipped" + (f": {item.skip_reason}" if item.skip_reason else "") + ")*"
     if item.answered and item.decided_by:
@@ -212,7 +218,7 @@ def _note(item: Item) -> str:
 
 
 def render_results(title: str, started: datetime, questions: list[Question], loose: list[Followup],
-                   usage: dict | None = None) -> str:
+                   usage: dict | None = None, transcript: list[dict] | None = None) -> str:
     lines = [f"# {title}: results", "", f"Call started {started.strftime('%d-%b-%Y %H:%M')}."]
     if usage:
         complete = usage.get("cost_complete", True)
@@ -220,6 +226,17 @@ def render_results(title: str, started: datetime, questions: list[Question], loo
                      + (f"about US${usage['estimated_cost_usd']:.3f}." if complete else
                         f"at least US${usage['estimated_cost_usd']:.3f} (some replies had no usage receipt)."))
     lines.append("")
+
+    def append_review(item: Item, indent: str = "    ") -> None:
+        review = answer_review(item, transcript or [])
+        for turn in review["evidence"]:
+            excerpt = re.sub(r"([\\`*_[\]<>~|:])", r"\\\1", " ".join(turn["text"].split()))
+            lines.append(f"{indent}- Scoring evidence ({turn['clock']}): {excerpt}")
+        for part in review["missing"]:
+            lines.append(f"{indent}- Needs confirmation: {part}")
+        if item.plan_review:
+            lines.append(f"{indent}- Plan review: {item.plan_review['action']} ({item.plan_review['clock']})")
+
     section = None
     for q in questions:
         if q.section and q.section != section:
@@ -228,13 +245,16 @@ def render_results(title: str, started: datetime, questions: list[Question], loo
                 lines.append("")
             lines += [f"## {section}", ""]
         lines.append(f"- [{_mark(q)}] {q.text}{_note(q)}")
+        append_review(q)
         for f in q.followups:
             lines.append(f"    - [{_mark(f)}] {f.text} *(follow-up)*{_note(f)}")
+            append_review(f, "        ")
     if loose:
         lines += ["", "## Other questions", ""]
         for f in loose:
             tag = " *(asked off-list)*" if f.asked_live else ""
             lines.append(f"- [{_mark(f)}] {f.text}{tag}{_note(f)}")
+            append_review(f)
     return "\n".join(lines).strip() + "\n"
 
 
@@ -242,5 +262,7 @@ def render_transcript(title: str, started: datetime, lines_: list[dict]) -> str:
     out = [f"# {title}: transcript", "", f"Call started {started.strftime('%d-%b-%Y %H:%M')}.", ""]
     for line in lines_:
         out.append(f"**{line['speaker']}** ({line['clock']}): {line['text']}")
+        for edit in line.get("date_reviews", []):
+            out.append(f"    Date {edit['action']} by {edit['source']}: {edit['original']} → {edit['replacement']}")
         out.append("")
     return "\n".join(out).strip() + "\n"

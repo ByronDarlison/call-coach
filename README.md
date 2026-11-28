@@ -55,6 +55,14 @@ It reports the permissions, the microphones, and listens for five seconds to pro
 
 In Chrome you can install the page as an app (the install icon in the address bar). Choose your questions file, pick your microphone and the call's app, put on headphones and press Start. Start returns only once audio and transcription are really working, or says exactly what is wrong.
 
+## Review a call
+
+Open **Scoring evidence** beside an automatic tick to see timestamped excerpts from the turns used in scoring. The excerpts come from the scoring window and can include surrounding context. The checklist and saved results show known parts that still need confirmation.
+
+Call Coach flags conflicting explicit dates when the surrounding event wording matches. It also flags a weekday that disagrees with its date. In the transcript, confirm the wording or enter a correction for that occurrence. The app keeps the original wording and rechecks automatic decisions from the edited turn.
+
+When the transcript contains an explicit change to an identifiable event, related preparation questions can show a plan review. Choose **Keep**, **Defer**, or **Skip**. Deferred questions leave the active queue and can be resumed. Open **Saved calls** to review earlier decisions or make corrections. The review tools work locally and use explicit English dates and event wording.
+
 ## Questions file
 
 A simple Markdown list works. Every top-level list item, numbered or bulleted, is a question; `##` headings group them; a single `#` heading is the title. Indented lines and sub-items are added to the question above them, and the Ask next card shows each sub-item on its own line. An indented code block under a question holds notes for you (what to say if the answer is vague, options to read out): the Ask next card shows them with the question, and they are never sent to Jev or scored. Plain unindented lines just before a question, such as an opening line after a heading, show above it on the card. Other code blocks are ignored. Up to 256 KB.

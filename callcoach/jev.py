@@ -669,7 +669,7 @@ def apply_parts(item, scores: dict, rev: str | None, limits: dict, evidence=None
                 item.part_counted[n].append(rev)
     covered = [n for n in range(total) if item.part_best[n] >= bar and (
         rev is None or item.part_hits[n] >= limits["passes"] or item.part_best[n] >= bar + limits["strong_margin"])]
-    item.parts_answered = len(covered)
+    item.part_covered, item.parts_answered = covered, len(covered)
     return len(covered) >= parts_needed(total, limits)
 
 
@@ -681,7 +681,7 @@ def apply_scores(items: list, scores: dict, revisions: dict[str, str], limits: d
     in what the page shows as partly answered also counts as a change."""
     changed = False
     for item in items:
-        shown = (item.partial, getattr(item, "parts_answered", 0))
+        shown = (item.partial, getattr(item, "part_covered", None))
         answered, fit = scores.get(item.key, (None, None))
         if fit is not None:
             item.fit_score = fit  # next-question fit is useful even when there is no scoped answer yet
@@ -694,7 +694,7 @@ def apply_scores(items: list, scores: dict, revisions: dict[str, str], limits: d
         if answered is not None:  # else Jev gave no valid answer: keep the last good score, not a zero
             item.answered_score = answered
             item.best_score = max(item.best_score, answered)
-        changed |= (item.partial, getattr(item, "parts_answered", 0)) != shown
+        changed |= (item.partial, getattr(item, "part_covered", None)) != shown
         if item.manual or item.status != "open" or by_hand(item):
             continue
         whole = False
