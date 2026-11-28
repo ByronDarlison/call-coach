@@ -41,6 +41,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 
 from . import security, store
 from .audio import Pipeline, Segment
+from .review import DATE, answer_review, date_reviews, date_value, plan_review
 from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
                   score_names, scored_parts, scores_from_names, thresholds, turns_json, by_hand)
 from .doctor import model_path
@@ -107,6 +108,7 @@ class Session:
         self.state = "idle"  # idle, starting, listening, stopping, saved, save_failed, failed
         self.started: datetime | None = None
         self.saved: list[str] = []
+        self.reviewing_saved = False
         self.problems: list[str] = []
         self.status = "Choose a questions file to begin."
         self.severity = "info"  # info, warn, error
@@ -242,7 +244,7 @@ class Session:
 
     # ---------- snapshots ----------
 
-    def item_view(self, item: Item) -> dict:
+    def item_view(self, item: Item, review_lines: list[dict] | None = None) -> dict:
         view = {"key": item.key, "text": item.text, "status": item.status, "answered": item.answered,
                 "asked": item.asked, "partial": item.partial, "manual": item.manual,
                 "decided_by": item.decided_by, "answered_score": round(item.answered_score, 2),
@@ -252,6 +254,9 @@ class Session:
             view.update(parts_answered=item.parts_answered, parts_total=item.parts_total)
         if isinstance(item, Followup):
             view.update(source=item.source, asked_live=item.asked_live, from_line=item.from_line)
+        if review_lines is not None:
+            year = self.started.year if self.started else None
+            view.update(answer_review(item, self.lines), plan_review=plan_review(item, review_lines, year))
         return view
 
     def current_view(self) -> dict | None:
@@ -263,9 +268,12 @@ class Session:
             return None
         return {"key": q.key, "number": q.number, "parts": list(q.parts), "notes": list(q.notes)}
 
-    def snapshot(self, with_transcript: bool = True) -> dict:
+    def snapshot(self, with_transcript: bool = True, with_review: bool = True) -> dict:
         self.refresh_stretches()
         nxt, picked_by = self.next_item()
+        # Local UI review can also run without Jev. Exclude turns the screen flagged.
+        review_lines = ([line for line in self.lines if not line.get("suspect") and not line.get("failed")]
+                        if with_review else None)
         snap = {
             "version": self.version, "call_id": self.call_id, "title": self.title,
             "file": str(self.questions_path) if self.questions_path else None,
@@ -277,15 +285,17 @@ class Session:
                      **(nxt.guide() if isinstance(nxt, Question) else {})} if nxt else None,
             "current": self.current_view(),
             "notices": self.notices,
-            "questions": [dict(self.item_view(q), number=q.number, section=q.section,
-                               followups=[self.item_view(f) for f in q.followups]) for q in self.questions],
-            "loose_followups": [self.item_view(f) for f in self.loose],
+            "questions": [dict(self.item_view(q, review_lines), number=q.number, section=q.section,
+                               followups=[self.item_view(f, review_lines) for f in q.followups]) for q in self.questions],
+            "loose_followups": [self.item_view(f, review_lines) for f in self.loose],
             "usage": jev.usage() if jev else self.usage,
             "sends_text_to": jev_destination(),
             "recording_audio": os.environ.get("CALL_COACH_DEBUG_AUDIO"),
             "audio_source": load_settings().get("app"),
             "partial": self.partial,
         }
+        if with_review:
+            snap["date_reviews"] = date_reviews(review_lines, self.started.year) if self.started else []
         if with_transcript:
             snap["transcript"] = self.lines
         return snap
@@ -1124,7 +1134,7 @@ def reset_call() -> None:
     session.call_id, session.started, session.usage, session.names = None, None, None, {}
     session.replay_clock, session.held, session.base_status = 0.0, [], ""
     session.loose_issued, session.updates = 0, []
-    session.state = "idle"
+    session.state, session.reviewing_saved = "idle", False
     clear_scores()
     for q in session.questions:
         fresh = Question(text=q.text, number=q.number, section=q.section, **q.guide())
@@ -1321,7 +1331,7 @@ async def save_call() -> None:
     session.refresh_stretches()
     folder = store.call_dir(session.call_id)
     transcript = render_transcript(session.title, session.started, session.lines)
-    results = render_results(session.title, session.started, session.questions, session.loose, session.usage)
+    results = render_results(session.title, session.started, session.questions, session.loose, session.usage, session.lines)
     try:
         store.write_atomic(folder / "transcript.md", transcript)
         store.write_atomic(folder / "results.md", results)
@@ -1405,7 +1415,7 @@ def recover_interrupted() -> list[str]:
             loose = [item_from_record(f, Followup) for f in state["loose"]]
             title = state["title"] + " (recovered after an interruption)"
             store.write_atomic(folder / "transcript.md", render_transcript(title, started, state["lines"]))
-            store.write_atomic(folder / "results.md", render_results(title, started, questions, loose, state.get("usage")))
+            store.write_atomic(folder / "results.md", render_results(title, started, questions, loose, state.get("usage"), state["lines"]))
             store.write_atomic(folder / "results.json", json.dumps(dict(state, title=title, state="recovered"), indent=1))
             recovered.append(state["call_id"])
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -1494,7 +1504,7 @@ def add_followup(text: str, number, source: str, ask_next: bool = False, asked_l
 
 
 def set_state(key: str, state: str, actor: str, reason: str | None = None) -> Item:
-    """state: answered, open, skipped, or auto (open again and back under Jev's control)."""
+    """Set an item's status, or use auto to reopen it under Jev's control."""
     item = session.find(key)
     if state == "auto":
         item.status, item.manual, item.decided_by, item.decided_at, item.skip_reason = "open", False, None, None, None
@@ -1503,10 +1513,10 @@ def set_state(key: str, state: str, actor: str, reason: str | None = None) -> It
         if isinstance(item, Question):
             item.clear_parts()
         clear_scores()  # rescore on the next pass
-    elif state in ("answered", "open", "skipped"):
+    elif state in ("answered", "open", "skipped", "deferred"):
         item.decide(state, actor, item.answered_score if state == "answered" else None, reason)
     else:
-        raise RuntimeError("state must be answered, open, skipped or auto.")
+        raise RuntimeError("state must be answered, open, skipped, deferred or auto.")
     return item
 
 
@@ -1535,15 +1545,15 @@ async def static(request: Request) -> Response:
 async def events(request: Request) -> Response:
     """Live updates: the full state once, then only what changed, plus a heartbeat every two seconds."""
     async def stream():
-        sent_version, sent_call = -1, object()
+        sent_version, sent_call, sent_id = -1, None, None
         while not await request.is_disconnected():
-            if session.version != sent_version:
+            if session.version != sent_version or session is not sent_call:
                 snap = session.snapshot(with_transcript=False)
-                if session.call_id != sent_call:
+                if session is not sent_call or session.call_id != sent_id:
                     snap["reset"], snap["lines"] = True, session.lines
                 else:
                     snap["lines"] = [l for l in session.lines if session.line_rev.get(l["id"], 0) > sent_version]
-                sent_version, sent_call = session.version, session.call_id
+                sent_version, sent_call, sent_id = session.version, session, session.call_id
                 payload = f"data: {json.dumps(snap)}\n\n"
             else:
                 payload = None
@@ -1644,8 +1654,122 @@ async def api_set(request: Request) -> Response:
     body = await _body(request)
 
     async def run():
-        set_state(str(body.get("key", "")), str(body.get("state", "")), "you", body.get("reason"))
-        await after_edit()
+        async with session.lock:
+            if "call_id" in body and body["call_id"] != session.call_id:
+                raise RuntimeError("The displayed call changed. Refresh the checklist.")
+            set_state(str(body.get("key", "")), str(body.get("state", "")), "you", body.get("reason"))
+            await after_edit()
+    return await _action(run)
+
+
+def require_reviewable(call_id: str) -> None:
+    if not call_id or session.call_id != call_id or not session.started or session.state not in ("listening", "saved"):
+        raise RuntimeError("This call is unavailable for review. Refresh the page.")
+
+
+@mcp.custom_route("/api/review/date", methods=["POST"])
+async def api_review_date(request: Request) -> Response:
+    body = await _body(request)
+
+    async def run():
+        async with session.lock:
+            require_reviewable(body.get("call_id", ""))
+            line = session.line(body.get("line"))
+            start, heard, replacement = body.get("start"), body.get("heard"), body.get("replacement")
+            if not line or type(start) is not int or not isinstance(heard, str) or body.get("text") != line["text"]:
+                raise RuntimeError("The transcript changed. Review the current wording.")
+            eligible = [turn for turn in session.lines if not turn.get("suspect") and not turn.get("failed")]
+            flag = next((flag for flag in date_reviews(eligible, session.started.year)
+                         if flag["line"]["id"] == line["id"] and flag["start"] == start and flag["heard"] == heard), None)
+            if not flag:
+                raise RuntimeError("This date no longer needs review.")
+            if replacement is not None:
+                if not isinstance(replacement, str) or len(replacement) > 80:
+                    raise RuntimeError("Enter one complete date.")
+                replacement = replacement.strip()
+                parsed = DATE.fullmatch(replacement)
+                value = date_value(parsed, session.started.year) if parsed else None
+                if not value or (parsed["weekday"] and value.strftime("%A").lower() != parsed["weekday"].lower()):
+                    raise RuntimeError("Enter a valid date with a matching weekday, if included.")
+            updated = line["text"] if replacement is None else line["text"][:start] + replacement + line["text"][start + len(heard):]
+            line.setdefault("raw", line["text"])
+            line.setdefault("date_reviews", []).append({
+                "start": start, "original": heard, "replacement": heard if replacement is None else replacement,
+                "line_text": updated, "source": "owner", "action": "confirmed" if updated == line["text"] else "corrected",
+                "reference_ids": flag["reference_ids"],
+            })
+            if updated != line["text"]:
+                line["text"] = updated
+                invalidate(line)
+                if session.running:
+                    schedule_review(line, now=True)
+                else:
+                    await recheck_saved_call([line])
+            session.touch(line)
+            await after_edit()
+    return await _action(run)
+
+
+@mcp.custom_route("/api/review/plan", methods=["POST"])
+async def api_review_plan(request: Request) -> Response:
+    body = await _body(request)
+
+    async def run():
+        async with session.lock:
+            require_reviewable(body.get("call_id", ""))
+            item = session.find(str(body.get("key", "")))
+            turns = [turn for turn in session.lines if not turn.get("suspect") and not turn.get("failed")]
+            suggestion = plan_review(item, turns, session.started.year)
+            action = body.get("action")
+            if not suggestion or suggestion["id"] != body.get("line") or suggestion["text"] != body.get("text"):
+                raise RuntimeError("This plan suggestion changed. Review the current wording.")
+            if action not in ("keep", "defer", "skip"):
+                raise RuntimeError("Choose Keep, Defer, or Skip.")
+            item.plan_review = {"action": action, "line": suggestion["id"], "clock": suggestion["clock"],
+                                "text": suggestion["text"]}
+            if action != "keep":
+                set_state(item.key, "deferred" if action == "defer" else "skipped", "you", "Plan changed")
+            await after_edit()
+    return await _action(run)
+
+
+@mcp.custom_route("/api/review/history", methods=["GET"])
+async def api_review_history(_: Request) -> Response:
+    return JSONResponse([{"id": row["id"], "title": row["title"], "started": row["started"]}
+                         for row in store.read_index()])
+
+
+@mcp.custom_route("/api/review/open", methods=["POST"])
+async def api_review_open(request: Request) -> Response:
+    body = await _body(request)
+
+    async def run():
+        global session
+        async with session.lock:
+            if session.state not in ("idle", "saved"):
+                raise RuntimeError("Stop and save this call before opening another.")
+            call_id = body.get("call_id")
+            entry = next((row for row in store.read_index() if row["id"] == call_id), None)
+            if entry is None:
+                raise RuntimeError("That saved call is unavailable.")
+            record = json.loads((store.call_dir(call_id) / "results.json").read_text())
+            if record["call_id"] != call_id:
+                raise RuntimeError("Saved call identity does not match.")
+            loaded = Session()
+            loaded.title, loaded.call_id, loaded.started = record["title"], call_id, datetime.fromisoformat(record["started"])
+            loaded.questions_path = Path(record["questions_path"])
+            loaded.questions = [item_from_record(q, Question) for q in record["questions"]]
+            loaded.loose = [item_from_record(f, Followup) for f in record["loose"]]
+            loaded.lines, loaded.names = record["lines"], record.get("names", {})
+            loaded.asked = [AskEvent(**event) for event in record.get("asked_events", [])]
+            loaded.usage, loaded.problems = record.get("usage"), record.get("problems", [])
+            loaded.saved = [entry["transcript"], entry["results"]]
+            loaded.state, loaded.version = "saved", session.version + 1
+            loaded.reviewing_saved = True
+            loaded.lock = session.lock
+            loaded.say("Saved call open for review.")
+            clear_scores()
+            session = loaded
     return await _action(run)
 
 
@@ -1769,23 +1893,28 @@ def _compact(line: dict) -> dict:
 
 
 @mcp.tool()
-async def get_session() -> dict:
+async def get_session(ctx: Context | None = None) -> dict:
     """The call's state, the questions (with which are answered, asked, partly answered or skipped), the
     follow-ups, health, Jev's cost so far, and a cursor for wait_for_update. Transcript lines are left out:
     use get_transcript."""
-    snap = session.snapshot(with_transcript=False)
+    if session.reviewing_saved:
+        owner_only(ctx, "Reviewing saved calls")
+    snap = session.snapshot(with_transcript=False, with_review=False)
     snap.pop("partial", None)
     snap["cursor"] = make_cursor(0, 0)  # from the start, so nothing reviewed before you joined is missed
     return snap
 
 
 @mcp.tool()
-async def wait_for_update(cursor: str = "", timeout_seconds: int = 120, wake_on: str = "follow_up") -> dict:
+async def wait_for_update(cursor: str = "", timeout_seconds: int = 120, wake_on: str = "follow_up",
+                          ctx: Context | None = None) -> dict:
     """Wait for the call to move on, then return the reviewed transcript lines after `cursor` and the next
     cursor. Pass back the cursor each time; an empty cursor means the start of the current call.
     wake_on="follow_up" (default, cheapest) returns when the other person says something worth_follow_up,
     after BATCH_LINES new lines, when health changes (for example capture stopped), when the call's state
     changes (stopping, saved), or at the timeout. wake_on="line" returns on every new line."""
+    if session.reviewing_saved:
+        owner_only(ctx, "Reviewing saved calls")
     loop = asyncio.get_running_loop()
     deadline = loop.time() + max(1, min(int(timeout_seconds), 300))
     start, seen = parse_cursor(cursor)
@@ -1813,6 +1942,8 @@ async def wait_for_update(cursor: str = "", timeout_seconds: int = 120, wake_on:
                 await asyncio.wait_for(session.changed.wait(), remaining)
             except asyncio.TimeoutError:
                 break
+    if session.reviewing_saved:
+        owner_only(ctx, "Reviewing saved calls")
     if session.call_id != call:
         return {"state": session.state, "call_id": session.call_id, "cursor": make_cursor(0, 0), "new_lines": [],
                 "note": "A different call started. Its lines come from the start with the returned cursor."}
@@ -1829,9 +1960,11 @@ async def wait_for_update(cursor: str = "", timeout_seconds: int = 120, wake_on:
 
 
 @mcp.tool()
-async def get_open_questions() -> list[dict]:
+async def get_open_questions(ctx: Context | None = None) -> list[dict]:
     """The questions and follow-ups not yet answered or skipped, with their keys ("7", "7.1", "f1") and
     whether they were asked or partly answered."""
+    if session.reviewing_saved:
+        owner_only(ctx, "Reviewing saved calls")
     return [{"key": i.key, "text": i.text, "asked": i.asked, "partial": i.partial}
             for i in session.items() if i.status == "open"]
 
@@ -2068,8 +2201,10 @@ async def read_saved_call(call_id: str | None = None, ctx: Context | None = None
 
 
 @mcp.tool()
-async def get_transcript() -> str:
+async def get_transcript(ctx: Context | None = None) -> str:
     """The full transcript so far, as Markdown."""
+    if session.reviewing_saved:
+        owner_only(ctx, "Reviewing saved calls")
     started = session.started or datetime.now()
     return render_transcript(session.title or "Call", started, session.lines)
 

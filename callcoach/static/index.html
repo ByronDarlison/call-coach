@@ -105,6 +105,12 @@
            box-shadow: 0 6px 18px rgba(0,0,0,.25); animation: toast 6s forwards; }
   @keyframes toast { 0% { opacity: 0; transform: translateY(-6px); } 6% { opacity: 1; transform: none; }
                      85% { opacity: 1; } 100% { opacity: 0; } }
+  .review-detail { margin-top: 6px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+  .review-detail p { margin: 4px 0; }
+  .review-detail button { margin: 4px 6px 0 0; }
+  #date-review { display: grid; gap: 8px; }
+  #date-review form { border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+  #date-review input { max-width: 100%; margin: 4px 6px 4px 0; }
   .follow li.new { animation: flash 4s ease-out; }
   @keyframes flash { 0%, 40% { background: #fde68a; } 100% { background: transparent; } }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; } }
@@ -117,6 +123,7 @@
 <body>
 <header>
   <h1 id="title">Call Coach</h1>
+  <button id="history">Saved calls</button>
   <button id="choose">Choose questions…</button>
   <select id="mic" aria-label="Microphone"><option value="">Microphone: system default</option></select>
   <select id="app" aria-label="Call audio"><option value="">Call audio: all system sound</option></select>
@@ -125,6 +132,7 @@
   <span id="recording" role="status"></span>
   <span id="meta">Use headphones.</span>
 </header>
+<div id="saved-calls" hidden></div>
 <div id="bar" role="status" aria-live="polite"></div>
 <div id="onnow" hidden><div class="meta" id="onnow-label"></div><div class="first" id="onnow-first"></div>
   <ul class="then" id="onnow-then"></ul><ul class="notes" id="onnow-notes" aria-label="Your notes"></ul></div>
@@ -142,6 +150,7 @@
   </section>
   <section id="transcript-pane" aria-label="Transcript">
     <h2>Transcript</h2>
+    <div id="date-review" aria-label="Dates to review"></div>
     <div id="transcript"><p class="empty">The transcript appears here once the call starts.</p></div>
     <div id="partials"></div>
     <button id="live" class="primary">Jump to live</button>
@@ -174,7 +183,8 @@ function itemRow(item, s, isFollow) {
   const li = el("li", [isFollow ? "" : "q", item.status, s.next && s.next.key === item.key ? "next" : ""].join(" "));
   if (isFollow && seenFollowups !== null && !seenFollowups.has(item.key)) li.classList.add("new");
   if (!isFollow) li.appendChild(el("span", "num", String(item.number)));
-  const box = el("input"); box.type = "checkbox"; box.checked = item.answered; box.dataset.key = item.key;
+  const box = el("input"); box.type = "checkbox"; box.checked = item.answered; box.dataset.key = item.key; box.dataset.callId = s.call_id || "";
+  box.disabled = item.status === "deferred";
   box.setAttribute("aria-label", `Answered: ${item.key}. ${item.text}`);
   li.appendChild(box);
   const body = el("div"); body.style.flex = "1";
@@ -182,6 +192,7 @@ function itemRow(item, s, isFollow) {
   const tags = [];
   if (item.source === "ai") tags.push(["tag", "from AI"]);
   if (item.asked_live) tags.push(["tag", "asked off-list"]);
+  if (item.status === "deferred") tags.push(["tag", "deferred"]);
   if (item.skipped || item.status === "skipped") tags.push(["tag", "skipped" + (item.skip_reason ? `: ${item.skip_reason}` : "")]);
   else if (item.partial) tags.push(["tag partial", item.parts_answered && item.parts_total
     ? `partly answered: ${item.parts_answered} of ${item.parts_total} lines` : "partly answered"]);
@@ -189,6 +200,28 @@ function itemRow(item, s, isFollow) {
   if (item.answered && item.decided_by) tags.push(["tag", `ticked by ${item.decided_by}`]);
   if (s.next && s.next.key === item.key) tags.push(["tag asknext", "ask next"]);
   for (const [cls, text] of tags) body.appendChild(el("span", cls, text));
+  if (item.evidence?.length || item.missing?.length || item.plan_review) {
+    const review = el("div", "review-detail");
+    if (item.evidence?.length) {
+      const details = el("details");
+      details.appendChild(el("summary", "", "Scoring evidence"));
+      for (const turn of item.evidence) details.appendChild(el("p", "", `${turn.clock} · ${turn.text}`));
+      review.appendChild(details);
+    }
+    for (const part of item.missing || []) review.appendChild(el("p", "", `Needs confirmation: ${part}`));
+    if (item.plan_review) {
+      const turn = item.plan_review;
+      review.appendChild(el("p", "", `Plan changed? ${turn.clock} · ${turn.text}`));
+      for (const label of ["Keep", "Defer", "Skip"]) {
+        const button = el("button", "small", label);
+        button.setAttribute("aria-label", `${label} question ${item.key} after plan change`);
+        button.onclick = () => post("/api/review/plan", {call_id: s.call_id, key: item.key,
+          line: turn.id, text: turn.text, action: label.toLowerCase()});
+        review.appendChild(button);
+      }
+    }
+    body.appendChild(review);
+  }
   if (!isFollow && item.followups.length) {
     const ul = el("ul", "follow");
     for (const f of item.followups) ul.appendChild(itemRow(f, s, true));
@@ -196,8 +229,9 @@ function itemRow(item, s, isFollow) {
   }
   li.appendChild(body);
   const actions = el("span", "row-actions");
-  const skip = el("button", "small", item.status === "skipped" ? "Undo skip" : item.manual ? "Auto" : "Skip");
+  const skip = el("button", "small", item.status === "deferred" ? "Resume" : item.status === "skipped" ? "Undo skip" : item.manual ? "Auto" : "Skip");
   skip.dataset.key = item.key;
+  skip.dataset.callId = s.call_id || "";
   skip.dataset.action = item.status === "skipped" || item.manual ? "auto" : "skipped";
   skip.setAttribute("aria-label", `${skip.textContent}: ${item.key}`);
   actions.appendChild(skip);
@@ -264,9 +298,58 @@ function renderLine(l) {
   if (!p) { p = el("p", "line"); lineNodes.set(l.id, p); $("transcript").appendChild(p); }
   p.replaceChildren(el("span", "clock", l.clock), el("span", `who ${l.speaker === "Them" ? "Them" : "You"}`, l.speaker),
                     document.createTextNode(l.text));
+  for (const edit of l.date_reviews || [])
+    p.appendChild(el("span", "mark", `Date ${edit.action} by you · ${edit.original} → ${edit.replacement}`));
   const mark = lineMark(l);
   if (mark) p.appendChild(el("span", `mark ${mark[0]}`, mark[1]));
 }
+let lastDateReviews = "";
+function renderDateReviews(s) {
+  const flags = s.date_reviews || [];
+  const key = JSON.stringify([s.call_id, flags]);
+  if (key === lastDateReviews) return;
+  lastDateReviews = key;
+  const panel = $("date-review");
+  panel.replaceChildren();
+  for (const flag of flags) {
+    const form = el("form", "review-detail");
+    form.appendChild(el("strong", "", flag.reason));
+    if (flag.other) form.appendChild(el("p", "", `${flag.other.clock} · ${flag.other.text}`));
+    form.appendChild(el("p", "", `${flag.line.clock} · ${flag.line.text}`));
+    const input = el("input");
+    input.setAttribute("aria-label", `Correct date at ${flag.line.clock}`);
+    input.placeholder = "Correct date, e.g. December 1";
+    input.required = true;
+    input.maxLength = 80;
+    const update = el("button", "small", "Save correction");
+    update.type = "submit";
+    const confirm = el("button", "small", "Confirm as transcribed");
+    confirm.type = "button";
+    const submit = (replacement) => post("/api/review/date", {call_id: s.call_id, line: flag.line.id,
+      text: flag.line.text, start: flag.start, heard: flag.heard, replacement});
+    form.onsubmit = (event) => { event.preventDefault(); submit(input.value); };
+    confirm.onclick = () => submit(null);
+    form.append(input, update, confirm);
+    panel.appendChild(form);
+  }
+}
+
+$("history").onclick = async () => {
+  const panel = $("saved-calls");
+  if (!panel.hidden) { panel.hidden = true; return; }
+  const response = await fetch("/api/review/history").catch(() => null);
+  if (!response?.ok) return;
+  const calls = await response.json();
+  panel.replaceChildren();
+  if (!calls.length) panel.appendChild(el("p", "", "No saved calls yet."));
+  for (const call of calls) {
+    const button = el("button", "small", `${call.title} · ${call.started.slice(0, 10)}`);
+    button.onclick = async () => { if ((await post("/api/review/open", {call_id: call.id})).ok) panel.hidden = true; };
+    panel.appendChild(button);
+  }
+  panel.hidden = false;
+};
+
 function renderTranscript(s) {
   if (s.reset) { lineNodes.clear(); $("transcript").replaceChildren(); }
   const empty = $("transcript").querySelector(".empty"); if (empty && s.lines.length) empty.remove();
@@ -343,7 +426,7 @@ function render(s) {
   if (s.reset || !state) state = s; else state = Object.assign(state, s);
   if (s.lines && s.lines.some((l) => l.wrap_up_candidate)) stopHint = true;
   if (s.reset) stopHint = false;
-  renderHeader(state); renderOnNow(state); renderAskNext(state); renderNotices(state); renderQuestions(state); renderTranscript(s);
+  renderHeader(state); renderOnNow(state); renderAskNext(state); renderNotices(state); renderQuestions(state); renderDateReviews(state); renderTranscript(s);
 }
 
 // ---------- connection ----------
@@ -398,18 +481,18 @@ $("app").onchange = () => post("/api/device", {app: $("app").value});
 $("choose").onclick = () => post("/api/choose");
 $("start").onclick = () => post("/api/start");
 $("stop").onclick = () => post("/api/stop");
-$("asknext-skip").onclick = () => state && state.next && post("/api/set", {key: state.next.key, state: "skipped", reason: "skipped from Ask next"});
+$("asknext-skip").onclick = () => state && state.next && post("/api/set", {call_id: state.call_id, key: state.next.key, state: "skipped", reason: "skipped from Ask next"});
 $("asknext-order").onclick = () => post("/api/next");
 $("questions").addEventListener("change", async (e) => {
   const box = e.target;
   if (box.type !== "checkbox") return;
   const wanted = box.checked;
-  const result = await post("/api/set", {key: box.dataset.key, state: wanted ? "answered" : "open"});
+  const result = await post("/api/set", {call_id: box.dataset.callId || null, key: box.dataset.key, state: wanted ? "answered" : "open"});
   if (!result.ok) { box.checked = !wanted; lastQuestionsJson = ""; }
 });
 $("questions").addEventListener("click", (e) => {
   const button = e.target.closest("button[data-action]");
-  if (button) post("/api/set", {key: button.dataset.key, state: button.dataset.action});
+  if (button) post("/api/set", {call_id: button.dataset.callId || null, key: button.dataset.key, state: button.dataset.action});
 });
 </script>
 </body>
