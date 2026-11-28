@@ -12,7 +12,7 @@ from .test_core import fresh_session, line, FakeJev
 
 
 class ScopeTests(unittest.IsolatedAsyncioTestCase):
-    async def score(self, question, answer, scope, *, final=False, only=None, floor=None):
+    async def score(self, question, answer, scope, *, final=False, only=None, floor=None, dialogue=None):
         seen = []
         def reply(request):
             body = json.loads(request.content)
@@ -27,7 +27,8 @@ class ScopeTests(unittest.IsolatedAsyncioTestCase):
         q = parse_questions('- ' + question).questions[0]
         q.asked = True
         q.review_after = floor
-        lines = [line(0, 'Them', 'The old answer was 12.'), line(1, 'Them', answer)]
+        dialogue = dialogue or [('Them', 'The old answer was 12.'), ('Them', answer)]
+        lines = [line(index, speaker, text) for index, (speaker, text) in enumerate(dialogue)]
         try:
             scores = await client.score(lines, [q], with_fit=False, any_ask=final, only=only)
             if final:
@@ -54,6 +55,44 @@ class ScopeTests(unittest.IsolatedAsyncioTestCase):
     async def test_matching_answer_still_ticks(self):
         q, _, _ = await self.score('What is current staffing by function?', 'Currently support has five people.', .99)
         self.assertTrue(q.answered)
+
+    async def test_outreach_does_not_satisfy_a_conversation_count_even_with_high_scores(self):
+        question = "How many prospects have you spoken with?"
+        cases = [
+            [("You", "How many prospects did you reach?"), ("Them", "Twenty people.")],
+            [("You", question), ("Them", "Twelve emails.")],
+            [("You", question), ("Them", "Four calls scheduled.")],
+            [("You", question), ("Them", "Six. That's messages I sent.")],
+            [("You", question), ("Them", "Two people replied.")],
+            [("You", question), ("Them", "Twenty three emails.")],
+            [("You", question), ("Them", "Twelve hundred messages.")],
+            [("You", question), ("Them", "We had four scheduled calls.")],
+            [("You", question), ("Them", "We had four calls booked.")],
+        ]
+        for dialogue in cases:
+            for final in (False, True):
+                with self.subTest(dialogue=dialogue, final=final):
+                    item, requests, _ = await self.score(question, "", .99, final=final, dialogue=dialogue)
+                    self.assertFalse(item.answered)
+                    self.assertIn("Outreach, messages", requests[0]["questions"]["v1"]["instructions"])
+                    if final:
+                        self.assertIn("Outreach, messages", requests[0]["questions"]["s1"]["instructions"])
+
+    async def test_bare_conversation_count_is_accepted_after_a_conversation_ask(self):
+        question = "How many prospects have you spoken with?"
+        dialogue = [("You", "How many prospects did you reach?"), ("Them", "I reached sixty."),
+                    ("You", "How many have you spoken to?"), ("Them", "I would say four and a half.")]
+        for final in (False, True):
+            item, _, _ = await self.score(question, "", .99, final=final, dialogue=dialogue)
+            self.assertTrue(item.answered)
+        for answer in ("We spoke with five prospects.", "Four customer conversations.",
+                       "I reached twenty people and spoke with four."):
+            item, _, _ = await self.score(question, answer, .99)
+            self.assertTrue(item.answered)
+
+    async def test_outreach_count_still_answers_an_outreach_question(self):
+        item, _, _ = await self.score("How many prospects did you reach?", "I reached forty.", .99)
+        self.assertTrue(item.answered)
 
     async def test_retry_always_rechecks_scope(self):
         q, seen, _ = await self.score('When will the work finish?', 'The plan arrives Thursday.', .1, only={'a1', 'v1'})
