@@ -156,8 +156,8 @@ class PartTests(unittest.TestCase):
 
     def test_lines_are_scored_only_for_a_question_with_several(self):
         one, several = parse_questions(LIST).questions[0], self.q
-        self.assertEqual(list(JevClient._score_questions(one, False)), ["a1"])
-        self.assertEqual(list(JevClient._score_questions(several, False)), ["a2", "a2p0", "a2p1", "a2p2"])
+        self.assertEqual(list(JevClient._score_questions(one, False)), ["a1", "v1"])
+        self.assertEqual(list(JevClient._score_questions(several, False)), ["a2", "a2p0", "a2p1", "a2p2", "v2"])
 
     def test_two_of_three_lines_answered_twice_ticks_during_the_call(self):
         scores = {"2": (0.12, None), part_key("2", 0): (0.5, None), part_key("2", 1): (0.58, None),
@@ -321,7 +321,7 @@ class LongQuestionTests(unittest.IsolatedAsyncioTestCase):
         state, _ = self.full_state()
         batches = self.jev(lambda r: httpx.Response(200))._batches([q], state, with_fit=True)
         self.assertGreater(len(batches), 1)
-        self.assertEqual(sum(len(b) for b in batches), 53)  # the answer, its fit and 51 lines
+        self.assertEqual(sum(len(b) for b in batches), 54)  # the answer, its fit and 51 lines
         for body in batches:
             self.assertLessEqual(request_size({"model": "jev-latest", "state": state, "questions": body})["bytes"],
                                  MAX_BODY_BYTES)
@@ -333,7 +333,7 @@ class LongQuestionTests(unittest.IsolatedAsyncioTestCase):
         for n, q in enumerate(qs):
             q.number = n + 1
         batches = self.jev(lambda r: httpx.Response(200))._batches(qs, "state", with_fit=True)
-        self.assertEqual(sum(len(b) for b in batches), 6 * 43)
+        self.assertEqual(sum(len(b) for b in batches), 6 * 44)
         self.assertTrue(all(len(b) <= MAX_DECISIONS for b in batches))
         self.assertGreater(len(batches), 1)
 
@@ -343,7 +343,7 @@ class LongQuestionTests(unittest.IsolatedAsyncioTestCase):
         def handler(request):
             body = json.loads(request.content)
             sizes.append(len(request.content))
-            return httpx.Response(200, json={"answers": {k: {"noul": 0.5} for k in body["questions"]},
+            return httpx.Response(200, json={"answers": {k: {"noul": 1.0 if k.startswith("v") else 0.5} for k in body["questions"]},
                                              "usage": {"input_tokens": 10}})
         q = self.long_question()
         _, lines = self.full_state()
@@ -379,7 +379,7 @@ def split_jev(fail_if, answer=0.7):
         sent.append(sorted(questions))
         if fail_if(questions):
             return httpx.Response(400, json={"error": "bad"})
-        return httpx.Response(200, json={"answers": {k: {"noul": answer} for k in questions},
+        return httpx.Response(200, json={"answers": {k: {"noul": 1.0 if k.startswith("v") else answer} for k in questions},
                                          "usage": {"input_tokens": 10}})
     os.environ["CC_TEST_KEY"] = "k"
     jev = JevClient({"api_key_env": "CC_TEST_KEY"}, app.limits)
@@ -431,7 +431,7 @@ class IncompleteScoringTests(unittest.IsolatedAsyncioTestCase):
 
     def test_complete_means_every_piece(self):
         q = parse_questions(LIST).questions[1]
-        full = {"2": (0.5, 0.5), **parts(0.5, 0.5, 0.5)}
+        full = {"2": (0.5, 0.5), "2/scope": (1.0, None), **parts(0.5, 0.5, 0.5)}
         self.assertTrue(scored_completely(q, full, with_fit=True))
         self.assertFalse(scored_completely(q, {**full, part_key("2", 2): (None, None)}, with_fit=False))
         self.assertFalse(scored_completely(q, {**full, "2": (0.5, None)}, with_fit=True))  # fit missing
@@ -470,7 +470,7 @@ class Recorder(FakeJev):
         names = names if only is None else names & only
         self.sent.append(sorted(names))
         value = self.answer if callable(self.answer) else (lambda name: self.answer)
-        return scores_from_names(items, {n: value(n) for n in names if not self.drop(n)}, with_fit)
+        return scores_from_names(items, {n: (1.0 if n.startswith("v") else value(n)) for n in names if not self.drop(n)}, with_fit)
 
 
 class RetryModelTests(unittest.IsolatedAsyncioTestCase):
@@ -504,7 +504,7 @@ class RetryModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("a7", sum(jev.sent, []))
         self.assertTrue(all(q.status == "open" for q in s.questions[:6]))
         await app.score_pass(now=4.0)  # 1 to 6 are not due again yet, so 7 gets its turn
-        self.assertEqual(jev.sent[-1], ["a7"])
+        self.assertEqual(jev.sent[-1], ["a7", "v7"])
         self.assertTrue(s.questions[6].answered)
         await app.score_pass(now=13.0)  # then 1 to 6 retry only their missing lines
         self.assertTrue(all(all("p" in n for n in b) for b in jev.sent[7:]))
@@ -547,7 +547,7 @@ class RetryModelTests(unittest.IsolatedAsyncioTestCase):
         def stretch():  # the requests about question 2 (the others are the window's, for 1 and 3)
             return [b for b in jev.sent if any(n.startswith("a2") for n in b)]
         await app.score_pass(now=0.0)
-        self.assertEqual(stretch(), [["a2", "a2p0", "a2p1", "a2p2"]])
+        self.assertEqual(stretch(), [["a2", "a2p0", "a2p1", "a2p2", "v2"]])
         await app.score_pass(now=4.0)
         self.assertEqual(len(stretch()), 1)
         jev.drop = lambda name: False
@@ -567,7 +567,7 @@ class RetryModelTests(unittest.IsolatedAsyncioTestCase):
         s.lines[1]["text"] = "Plenty, and self-serve stays on."
         app.invalidate(s.lines[1])
         await app.score_pass(now=1.0)  # new evidence: sent at once, in full
-        self.assertEqual(jev.sent[-1], ["a2", "a2p0", "a2p1", "a2p2"])
+        self.assertEqual(jev.sent[-1], ["a2", "a2p0", "a2p1", "a2p2", "v2"])
 
 
 class LinesWithoutMainScoreTests(unittest.IsolatedAsyncioTestCase):

@@ -43,6 +43,7 @@ class Item:
     decided_at: str | None = None
     decision_score: float | None = None
     skip_reason: str | None = None
+    review_after: int | None = None  # superseded evidence before this turn cannot tick it again
 
     @property
     def answered(self) -> bool:

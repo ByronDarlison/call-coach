@@ -56,7 +56,7 @@ class Scripted(FakeJev):
             self.during(purpose)
         if self.gate:
             await self.gate.wait()
-        answers = {n: v for n in names if (v := self.answer(n)) is not None}
+        answers = {n: v for n in names if (v := (1.0 if n.startswith("v") else self.answer(n))) is not None}
         return scores_from_names(items, answers, with_fit)
 
 

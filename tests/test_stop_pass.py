@@ -66,7 +66,7 @@ class AnyAskTests(unittest.TestCase):
     def test_the_stop_question_is_asked_only_at_stop(self):
         q = parse_questions(LIST).questions[0]
         live = JevClient._score_questions(q, False)
-        self.assertEqual(set(live), {"a1"})
+        self.assertEqual(set(live), {"a1", "v1"})
         stop = JevClient._score_questions(q, False, any_ask=True)
         self.assertIn("at least one of the things this question asks", stop["s1"]["instructions"])
         self.assertIn(NUMBERS, stop["a1"]["instructions"])  # an amount asked for needs an amount given

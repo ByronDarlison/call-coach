@@ -266,7 +266,7 @@ class ScoringIdentityTests(unittest.IsolatedAsyncioTestCase):
             lambda r: httpx.Response(200, json={"answers": {"a1": {"noul": 0.9}}})))
         qs = parse_questions(SAMPLE).questions[:2]
         scores = await jev.score([line(0, "Them", "x")], qs, with_fit=False)
-        self.assertEqual(scores, {"1": (None, None), "2": (None, None), "2/p0": (None, None), "2/p1": (None, None)})
+        self.assertEqual(scores, {"1/scope": (None, None), "2/scope": (None, None), "1": (None, None), "2": (None, None), "2/p0": (None, None), "2/p1": (None, None)})
         self.assertEqual(jev.health.state, "degraded")
 
     def test_the_app_and_jev_share_one_threshold_set(self):
@@ -330,7 +330,7 @@ class LimitTests(unittest.TestCase):
         jev = JevClient({"api_key_env": "CC_TEST_KEY"})
         items = [Question(text=("é" * 300) + f" question {n}?", number=n) for n in range(1, 301)]
         batches = jev._batches(items, "x" * 12000, with_fit=True)
-        self.assertEqual(sum(len(b) for b in batches), 600)  # an answer and a fit question for each
+        self.assertEqual(sum(len(b) for b in batches), 900)  # an answer and a fit question for each
         for body in batches:
             self.assertLessEqual(len(body), MAX_DECISIONS)
             self.assertLessEqual(len(json.dumps(body, ensure_ascii=False)) + 12000, MAX_BODY_CHARS + 400)
