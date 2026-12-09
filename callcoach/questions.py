@@ -16,6 +16,8 @@ MAX_QUESTIONS = 300
 MAX_QUESTION_CHARS = 600
 MAX_NOTE_CHARS = 2000  # per question: the notes and opening lines together
 MAX_PLANNED_MINUTES = 8 * 60
+MAX_TERMS = 40
+MAX_TERM_CHARS = 80
 LENGTH_LINE = re.compile(
     r"^(?:planned\s+)?length:\s*(\d+)\s*(?:minutes?|mins?|min)?\s*$",
     re.IGNORECASE,
@@ -145,6 +147,7 @@ class Questions:
     title: str
     questions: list[Question]
     planned_minutes: int | None = None  # optional Length line: the call's planned length, never a question
+    terms: list[str] = field(default_factory=list)  # ## Terms: names and terms, never questions
 
 
 def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questions:
@@ -154,13 +157,20 @@ def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questio
     never sent to Jev and never scored. Plain unindented lines just before a question (after its heading) are
     shown above it, for example what to say first. Any other ``` code block is ignored.
     A `Length: 60 minutes` line before the first question sets the planned length. It is not a question,
-    a section, or an opening line. Without it, planned_minutes stays empty."""
+    a section, or an opening line. Without it, planned_minutes stays empty.
+    A `## Terms` section lists names and terms. Its lines are never questions, never a section in the
+    list, and never scored."""
     questions: list[Question] = []
     title, section, in_fence, fence_owner, intro = None, None, False, None, []
     planned: int | None = None
+    terms: list[str] = []
+    in_terms = False
     for line in markdown.splitlines():
         fence = FENCE.match(line)
         if fence:
+            if in_terms:
+                in_fence = not in_fence
+                continue
             if in_fence:
                 in_fence, fence_owner = False, None
             else:
@@ -169,17 +179,38 @@ def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questio
                 fence_owner = questions[-1] if indented and questions and not intro else None
             continue
         if in_fence:
+            if in_terms:
+                continue
             note = re.sub(r"^\s*(?:[-*+]\s+)?", "", line).strip()
             if fence_owner is not None and note:
                 fence_owner.notes.append(note)
             continue
         heading = HEADING.match(line)
         if heading:
+            if heading.group(2).casefold() == "terms" and len(heading.group(1)) >= 2:
+                in_terms = True
+                intro = []
+                continue
+            in_terms = False
             if len(heading.group(1)) == 1 and title is None and not questions:
                 title = heading.group(2)
             else:
                 section = heading.group(2)
             intro = []
+            continue
+        if in_terms:
+            term = line.strip()
+            if not term:
+                continue
+            item = LIST_ITEM.match(line)
+            term = (item.group(2) if item else term).strip()
+            if not term:
+                continue
+            if len(term) > MAX_TERM_CHARS:
+                raise ValueError(f"A term is longer than {MAX_TERM_CHARS} characters.")
+            terms.append(term)
+            if len(terms) > MAX_TERMS:
+                raise ValueError(f"More than {MAX_TERMS} terms.")
             continue
         if not questions:
             length = LENGTH_LINE.match(line.strip())
@@ -218,7 +249,7 @@ def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questio
         raise ValueError("No questions found: write each question as a list item (- or 1.).")
     if len(questions) > MAX_QUESTIONS:
         raise ValueError(f"More than {MAX_QUESTIONS} questions.")
-    return Questions(title=title or fallback_title, questions=questions, planned_minutes=planned)
+    return Questions(title=title or fallback_title, questions=questions, planned_minutes=planned, terms=terms)
 
 
 def _mark(item: Item) -> str:

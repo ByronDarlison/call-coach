@@ -137,6 +137,7 @@ class Session:
         self.action_context = closeout.new_context()
         self.closeout_problem: str | None = None
         self.planned_minutes: int | None = None  # from the questions file; nothing about time shows without it
+        self.terms: list[str] = []  # names and terms from ## Terms, for Whisper and Jev, never scored
         self.closing_nudged = False
         self.shown_minute: int | None = None
 
@@ -577,8 +578,8 @@ async def classify_interviewer(line: dict):
     the first request; the match from the first group that settles it."""
     context, parents = context_before(line), session.parent_texts()
     first, outcomes = None, []
-    for group in jev.matching_groups(line["text"], context, match_candidates(), parents) or [[]]:
-        check = await jev.check_interviewer_turn(line["text"], context, group, parents)
+    for group in jev.matching_groups(line["text"], context, match_candidates(), parents, session.terms) or [[]]:
+        check = await jev.check_interviewer_turn(line["text"], context, group, parents, session.terms)
         if check is None:
             if first is not None:
                 first.match = "unknown"  # part of the list was not searched: never treat it as off-list
@@ -586,7 +587,7 @@ async def classify_interviewer(line: dict):
         first = first or check
         if check.match == "unclear" and check.candidates:
             key, prob = await jev.which_of(line["text"], context, [session.find(k) for k in check.candidates],
-                                           parents)
+                                           parents, session.terms)
             if key and prob >= limits["retry_match"]:
                 first.match, first.match_score = key, prob
                 line["matched_on_retry"] = True
@@ -616,7 +617,7 @@ async def find_reask(line: dict, context: list[dict]) -> tuple[str, float] | Non
     current = session.current_number
     listed = sorted((q for q in session.questions if q.status != "skipped"),
                     key=lambda q: (q.number != current, abs(q.number - current), q.number))[:REASK_CANDIDATES]
-    scores = await jev.restates(line["text"], context, listed)
+    scores = await jev.restates(line["text"], context, listed, session.terms)
     passing = [(p, q.key) for q in listed if (p := scores.get(q.key)) is not None
                and p >= limits["reask_current" if q.number == current else "reask"]]
     if not passing:
@@ -634,7 +635,7 @@ async def review_line(line: dict) -> None:
         return
     sent = line["text"]
     check = await (classify_interviewer(line) if line["speaker"] == "You" else
-                   jev.check_answer_turn(previous_question(line), sent))
+                   jev.check_answer_turn(previous_question(line), sent, session.terms))
     if line["text"] != sent:
         return
     apply_review(line, check)
@@ -785,7 +786,7 @@ async def fetch(rev: str, lines: list[dict], items: list[Item], with_fit: bool, 
     if now is not None:
         cache.setdefault("tried", {})[rev] = now
     generation = scoring_generation
-    scores = await jev.score(lines, items, with_fit=with_fit, purpose=purpose, only=want)
+    scores = await jev.score(lines, items, with_fit=with_fit, purpose=purpose, only=want, terms=session.terms)
     if scoring_generation != generation:
         return False  # the cache was cleared meanwhile: these answers rest on what was forgotten
     got = cache.setdefault("answers", {}).setdefault(rev, {})  # looked up now, never held across the wait
@@ -1133,7 +1134,8 @@ async def final_scores(timeout: float | None = None) -> str | None:
     async def run(part: list[dict], items: list[Item], own_stretch: bool) -> None:
         nonlocal unanswered
         async with gate:
-            scores = await jev.score(part, items, with_fit=False, purpose="final", any_ask=True)
+            scores = await jev.score(part, items, with_fit=False, purpose="final", any_ask=True,
+                                     terms=session.terms)
         if any(v[0] is None for v in scores.values()):
             unanswered += 1  # a failed request (or part of one): what did come back still counts
         # Never combine a high answer from one chunk with scope validation from another.
@@ -1212,6 +1214,7 @@ def load_questions(path: Path, text: str | None = None) -> None:
     reset_call()
     session.questions_path, session.title, session.questions = path, parsed.title, parsed.questions
     session.planned_minutes = parsed.planned_minutes
+    session.terms = list(parsed.terms)
     session.client_hint = closeout.suggested_client(path, text)
     sections = len({q.section for q in parsed.questions if q.section})
     session.say(f"Loaded {len(parsed.questions)} questions" + (f" in {sections} sections" if sections else "")
@@ -1329,7 +1332,8 @@ async def start_session(*, require_client_choice: bool = False, expected_client:
                 on_segment=lambda seg: on_segment(seg, call_id),
                 on_health=lambda c, s, m: on_health(c, s, m, call_id),
                 whisper_port=int(os.environ["CALL_COACH_WHISPER_PORT"]) if os.environ.get("CALL_COACH_WHISPER_PORT") else None,
-                mic_id=mic_id, app_id=app_id, use_mic=not os.environ.get("CALL_COACH_NO_MIC"))
+                mic_id=mic_id, app_id=app_id, use_mic=not os.environ.get("CALL_COACH_NO_MIC"),
+                prompt=", ".join(session.terms) if session.terms else None)
             await pipeline.start()
         except BaseException as exc:
             session.state = "failed"

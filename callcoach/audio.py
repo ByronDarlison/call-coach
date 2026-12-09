@@ -196,7 +196,7 @@ class StreamBuffer:
 class Pipeline:
     def __init__(self, capture_bin: Path, model: Path, on_segment: OnSegment, on_health: OnHealth,
                  whisper_port: int | None = None, mic_id: str | None = None, app_id: str | None = None,
-                 use_mic: bool = True):
+                 use_mic: bool = True, prompt: str | None = None):
         self.capture_bin = capture_bin
         self.model = model
         self.on_segment = on_segment
@@ -205,6 +205,7 @@ class Pipeline:
         self.mic_id = mic_id
         self.app_id = app_id
         self.use_mic = use_mic
+        self.prompt = prompt or None
         self.capture: asyncio.subprocess.Process | None = None
         self.whisper: asyncio.subprocess.Process | None = None
         self.capture_log: collections.deque[str] = collections.deque(maxlen=40)
@@ -240,6 +241,16 @@ class Pipeline:
         self.tasks += [asyncio.create_task(self._segment_loop()), asyncio.create_task(self._watch())]
         self.workers = [asyncio.create_task(self._worker(buf)) for buf in self.buffers.values()]
 
+    def whisper_command(self, whisper_bin: str) -> list[str]:
+        """whisper-server arguments. --prompt is the installed server's initial prompt, used as a
+        vocabulary hint. --carry-initial-prompt keeps that hint for later segments of the same call.
+        -p is processors, not the prompt, so it is never used for terms."""
+        command = [whisper_bin, "-m", str(self.model), "--host", "127.0.0.1", "--port", str(self.port),
+                   "-nt", "-l", "en"]
+        if self.prompt:
+            command += ["--prompt", self.prompt, "--carry-initial-prompt"]
+        return command
+
     async def _start_whisper(self) -> None:
         whisper_bin = shutil.which("whisper-server")
         if not whisper_bin:
@@ -249,7 +260,7 @@ class Pipeline:
         if port_in_use(self.port):
             raise RuntimeError(f"Port {self.port} for whisper-server is already in use by another program.")
         self.whisper = await asyncio.create_subprocess_exec(
-            whisper_bin, "-m", str(self.model), "--host", "127.0.0.1", "--port", str(self.port), "-nt", "-l", "en",
+            *self.whisper_command(whisper_bin),
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
         self.tasks.append(asyncio.create_task(self._drain_log(self.whisper.stderr, self.whisper_log)))
         deadline = time.monotonic() + WHISPER_READY_SECONDS
