@@ -297,6 +297,7 @@ class Session:
             "current": self.current_view(),
             "notices": self.notices,
             "questions": [dict(self.item_view(q, review_lines, plan_dates), number=q.number, section=q.section,
+                               parts=list(q.parts), notes=list(q.notes),
                                followups=[self.item_view(f, review_lines, plan_dates) for f in q.followups]) for q in self.questions],
             "loose_followups": [self.item_view(f, review_lines, plan_dates) for f in self.loose],
             "usage": jev.usage() if jev else self.usage,

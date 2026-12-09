@@ -56,6 +56,13 @@
   .tag.asknext { color: #b45309; font-weight: 600; }
   .follow { margin: 4px 0 0 0; }
   .follow li { display: flex; gap: 8px; font-size: 14px; padding: 3px 4px; border-radius: 4px; align-items: flex-start; }
+  ul.parts { margin: 2px 0 0; padding: 0; list-style: none; }
+  ul.parts li { font-size: 14px; line-height: 1.4; margin-top: 2px; }
+  .answered > div > ul.parts li, .skipped > div > ul.parts li { color: var(--muted); text-decoration: line-through; }
+  .qnotes { margin-top: 6px; }
+  .qnotes .notes { margin: 6px 0 0; padding: 6px 10px; list-style: none; border-left: 3px solid #d97706;
+    background: var(--accent-soft); border-radius: 4px; }
+  .qnotes .notes li { font-size: 13px; line-height: 1.45; font-style: italic; color: var(--ink); margin: 2px 0; }
   .row-actions { margin-left: auto; padding-left: 8px; white-space: nowrap; }
   .line { margin: 0 0 10px; }
   .who { font-weight: 600; margin-right: 6px; }
@@ -271,16 +278,23 @@ function showBar(text, severity) { const b = $("bar"); b.textContent = text; b.c
 // ---------- questions ----------
 
 let seenFollowups = null, lastQuestionsJson = "";
+const notesOpen = new Map(); // question number -> notes details open, kept across list rebuilds
 function itemRow(item, s, isFollow) {
   const li = el("li", [isFollow ? "" : "q", item.status, s.next && s.next.key === item.key ? "next" : ""].join(" "));
   if (isFollow && seenFollowups !== null && !seenFollowups.has(item.key)) li.classList.add("new");
   if (!isFollow) li.appendChild(el("span", "num", String(item.number)));
   const box = el("input"); box.type = "checkbox"; box.checked = item.answered; box.dataset.key = item.key; box.dataset.callId = s.call_id || "";
   box.disabled = item.status === "deferred";
-  box.setAttribute("aria-label", `Answered: ${item.key}. ${item.text}`);
+  const lines = !isFollow && item.parts && item.parts.length ? item.parts : [item.text];
+  box.setAttribute("aria-label", `Answered: ${item.key}. ${lines[0]}`);
   li.appendChild(box);
   const body = el("div"); body.style.flex = "1";
-  body.appendChild(el("span", "text", item.text));
+  body.appendChild(el("span", "text", lines[0]));
+  if (lines.length > 1) {
+    const parts = el("ul", "parts");
+    for (const part of lines.slice(1)) parts.appendChild(el("li", "", part));
+    body.appendChild(parts);
+  }
   const tags = [];
   if (item.source === "ai") tags.push(["tag", "from AI"]);
   if (item.asked_live) tags.push(["tag", "asked off-list"]);
@@ -292,6 +306,16 @@ function itemRow(item, s, isFollow) {
   if (item.answered && item.decided_by) tags.push(["tag", `ticked by ${item.decided_by}`]);
   if (s.next && s.next.key === item.key) tags.push(["tag asknext", "ask next"]);
   for (const [cls, text] of tags) body.appendChild(el("span", cls, text));
+  if (!isFollow && item.notes && item.notes.length) {
+    const notes = el("details", "qnotes");
+    if (notesOpen.get(item.number)) notes.open = true;
+    notes.appendChild(el("summary", "", "Your notes"));
+    const list = el("ul", "notes");
+    for (const note of item.notes) list.appendChild(el("li", "", note));
+    notes.appendChild(list);
+    notes.addEventListener("toggle", () => notesOpen.set(item.number, notes.open));
+    body.appendChild(notes);
+  }
   if (item.evidence?.length || item.missing?.length || item.plan_review) {
     const review = el("div", "review-detail");
     if (item.evidence?.length) {
