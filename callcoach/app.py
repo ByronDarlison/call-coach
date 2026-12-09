@@ -39,7 +39,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from . import security, store
+from . import closeout, security, store
 from .audio import Pipeline, Segment
 from .review import DATE, answer_review, date_reviews, date_value, plan_review, plan_review_dates
 from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
@@ -131,6 +131,10 @@ class Session:
         self.held: list[tuple[Segment, float]] = []  # finished speech waiting for earlier speech to land
         self.loose_issued = 0  # off-list keys handed out (f1, f2, ...), so a removed key is never reused
         self.updates: list[int] = []  # lines re-reviewed after their first review, for wait_for_update
+        self.client_hint: str | None = None
+        self.preparation: dict | None = None  # None means Start must wait for the owner's confirmation
+        self.action_context = closeout.new_context()
+        self.closeout_problem: str | None = None
 
     @property
     def running(self) -> bool:
@@ -313,6 +317,7 @@ class Session:
             "asked_events": [e.__dict__ for e in sorted(self.asked)],
             "usage": jev.usage() if jev else self.usage, "problems": self.problems,
             "thresholds": limits, "saved_at": datetime.now().isoformat(timespec="seconds"),
+            "action_context": self.action_context,
         }
 
 
@@ -473,6 +478,8 @@ async def commit_segment(seg: Segment) -> None:
             line["failed"] = True
         session.lines.append(line)
     session.touch(line)
+    if session.call_id and session.started:
+        closeout.observe(session.action_context, line, session.call_id, session.started.date())
     schedule_review(line)
     await session.bump()
 
@@ -626,6 +633,8 @@ async def review_line(line: dict) -> None:
     if line["text"] != sent:
         return
     apply_review(line, check)
+    if line.get("suspect") and session.call_id and session.started:
+        closeout.observe(session.action_context, line, session.call_id, session.started.date())
 
 
 def previous_question(line: dict) -> str | None:
@@ -1010,10 +1019,8 @@ async def final_scores(timeout: float | None = None) -> str | None:
     """At Stop, revisit every open item: asked ones against their whole stretch, and listed questions and
     unasked items against the whole call too, since an answer often comes before the question is asked
     (or after the interviewer has moved on, or under another question). Both are read in overlapping chunks,
-    a few requests at a time. One pass over the bar in any chunk is enough. The lines of a question with
-    several are combined across chunks; its main point is not, so a long answer that only adds up across
-    chunks stays partial unless its lines add up (or one of its asks is clearly answered, see
-    apply_final_scores).
+    a few requests at a time. The parts of a multipart question can be completed across chunks.
+    A reply to only one of its asks is partial evidence.
 
     Whatever came back is applied even when the pass is cut short by the timeout or by failed requests.
     Returns None when every check got an answer, else a sentence for the call's problems."""
@@ -1073,10 +1080,10 @@ async def final_scores(timeout: float | None = None) -> str | None:
         apply_final_scores(open_, best, limits, source)
         for item in open_:
             if item.status == "answered":
-                # The whole question's best chunk, the chunk its "one of its asks" score came from, and every
-                # chunk a line score over the bar came from.
-                item.decision_lines = sorted(set(source.get(item.key, [])) | set(source.get(any_key(item.key), []))
-                                             | {i for p in part_lines(item) for i in p})
+                ids = {i for part in part_lines(item) for i in part}
+                item.decision_lines = sorted(ids if scored_parts(item) else set(source.get(item.key, [])))
+            elif item.partial_at_stop:
+                item.decision_lines = source.get(any_key(item.key), [])
     problems = []
     if late:
         problems.append(f"the time limit cut off {len(late)} of {len(jobs)} checks")
@@ -1119,11 +1126,12 @@ def load_questions(path: Path, text: str | None = None) -> None:
         text, path = read_questions_file(path)
     fallback = path.stem.replace("-", " ").replace("_", " ").strip().capitalize()
     try:
-        parsed = parse_questions(text, fallback)
+        parsed = parse_questions(closeout.question_text(text), fallback)
     except ValueError as exc:
         raise RuntimeError(f"Could not load {path.name}: {exc}")
     reset_call()
     session.questions_path, session.title, session.questions = path, parsed.title, parsed.questions
+    session.client_hint = closeout.suggested_client(path, text)
     sections = len({q.section for q in parsed.questions if q.section})
     session.say(f"Loaded {len(parsed.questions)} questions" + (f" in {sections} sections" if sections else "")
                 + ". Put on headphones, then press Start.")
@@ -1137,6 +1145,9 @@ def reset_call() -> None:
     session.replay_clock, session.held, session.base_status = 0.0, [], ""
     session.loose_issued, session.updates = 0, []
     session.state, session.reviewing_saved = "idle", False
+    session.preparation, session.client_hint = None, None
+    session.action_context = closeout.new_context()
+    session.closeout_problem = None
     clear_scores()
     for q in session.questions:
         fresh = Question(text=q.text, number=q.number, section=q.section, **q.guide())
@@ -1199,14 +1210,17 @@ def new_jev() -> None:
 
 
 def begin_call() -> None:
+    preparation = session.preparation
     if session.state in ("saved", "failed"):
         load_questions(session.questions_path)  # a fresh call starts from a clean list
+    session.action_context = preparation if preparation is not None else closeout.new_context()
+    session.preparation, session.closeout_problem = None, None
     session.started = datetime.now()
     session.call_id = store.new_call_id(session.started)
     session.state = "starting"
 
 
-async def start_session() -> None:
+async def start_session(*, require_client_choice: bool = False, expected_client: str | None = None) -> None:
     global pipeline, jev
     async with session.lock:
         if session.running:
@@ -1217,6 +1231,8 @@ async def start_session() -> None:
             raise RuntimeError("The last call has not been saved yet. Press Stop to try saving again.")
         if not session.questions_path:
             raise RuntimeError("Load a questions file first.")
+        if require_client_choice and (session.preparation is None or session.preparation["client"] != expected_client):
+            raise RuntimeError("Confirm the client or choose No client before starting.")
         begin_call()
         call_id = session.call_id
         session.say("Starting: checking the microphone, call audio and transcription…")
@@ -1365,6 +1381,13 @@ async def save_call() -> None:
     except OSError as exc:
         session.problems.append(f"Saved, but the history list could not be updated ({exc}); it is rebuilt "
                                 f"at the next start.")
+    try:
+        closeout.prepare_review(session.record())
+        review = closeout.read_review(session.call_id)
+        closeout.log_findings(session.call_id, review["findings"])
+        session.closeout_problem = None
+    except (OSError, ValueError, TypeError):
+        session.closeout_problem = "The call saved. Open its review to try loading it again."
     extra = f" Note: {' '.join(session.problems)}" if session.problems else ""
     session.say("Stopped. Results saved." + extra, "warn" if session.problems else "info")
     await session.bump()
@@ -1512,6 +1535,7 @@ def set_state(key: str, state: str, actor: str, reason: str | None = None) -> It
         item.status, item.manual, item.decided_by, item.decided_at, item.skip_reason = "open", False, None, None, None
         item.high_passes, item.evidence_rev, item.scored_rev, item.counted_revs = 0, "", "", []
         item.pass_lines, item.decision_lines = [], []  # old evidence no longer supports anything
+        item.partial_at_stop = False
         if isinstance(item, Question):
             item.clear_parts()
         clear_scores()  # rescore on the next pass
@@ -1551,6 +1575,8 @@ async def events(request: Request) -> Response:
         while not await request.is_disconnected():
             if session.version != sent_version or session is not sent_call:
                 snap = session.snapshot(with_transcript=False)
+                # /events is owner-browser only. Keep this out of the shared MCP snapshot.
+                snap["actions"] = browser_actions()
                 if session is not sent_call or session.call_id != sent_id:
                     snap["reset"], snap["lines"] = True, session.lines
                 else:
@@ -1641,9 +1667,196 @@ async def api_device(request: Request) -> Response:
     return await _action(run)
 
 
+def browser_actions() -> dict:
+    """The owner page's separate projection. No transcript or private filing data enters MCP."""
+    return {
+        "hint": session.client_hint,
+        "participant_hint": closeout.participant_hint(session.title or ""),
+        "prepared": session.preparation,
+        "current": session.action_context if session.call_id else None,
+        "error": session.closeout_problem,
+    }
+
+
+async def closeout_response(request: Request, action, *, write: bool = False) -> JSONResponse:
+    headers = {"cache-control": "no-store"}
+    if write and request.headers.get("origin") != f"http://{request.headers.get('host')}":
+        return JSONResponse({"ok": False, "error": "Use the signed-in Call Coach page."}, 403, headers=headers)
+    body = await _body(request) if write else {}
+    try:
+        async with session.lock:
+            result = action(body)
+        if write:
+            await session.bump()
+    except (ValueError, RuntimeError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, 400, headers=headers)
+    except (OSError, KeyError, TypeError):
+        return JSONResponse({"ok": False, "error": "Call Coach could not read or save this local review. Try again."},
+                            400, headers=headers)
+    return JSONResponse({"ok": True, "result": result}, headers=headers)
+
+
+@mcp.custom_route("/api/actions/clients", methods=["GET"])
+async def api_action_clients(request: Request) -> Response:
+    return await closeout_response(request, lambda _: closeout.client_options())
+
+
+@mcp.custom_route("/api/actions/client", methods=["POST"])
+async def api_action_client(request: Request) -> Response:
+    def confirm(body):
+        check_can_load()
+        key = body.get("client")
+        prior = closeout.Sheet.read(key).open_actions() if key != "" else []
+        session.preparation = closeout.new_context()
+        participant = closeout.short(body.get("participant"), 100)
+        session.preparation.update(client=key, prior=prior,
+                                   participant=participant if closeout.named_owner(participant) else "")
+        return session.preparation
+
+    return await closeout_response(request, confirm, write=True)
+
+
+@mcp.custom_route("/api/actions/raise", methods=["POST"])
+async def api_action_raise(request: Request) -> Response:
+    def choose(body):
+        check_can_load()
+        if session.preparation is None:
+            raise ValueError("Confirm the client before choosing actions.")
+        allowed = {item["id"] for item in session.preparation["prior"]}
+        chosen = body.get("ids")
+        if not isinstance(chosen, list) or any(not isinstance(i, str) or i not in allowed for i in chosen):
+            raise ValueError("Choose an open action from the confirmed client.")
+        session.preparation["chosen"] = list(dict.fromkeys(chosen))
+        return session.preparation["chosen"]
+
+    return await closeout_response(request, choose, write=True)
+
+
+@mcp.custom_route("/api/actions/live", methods=["POST"])
+async def api_action_live(request: Request) -> Response:
+    def change(body):
+        if not session.running or body.get("call_id") != session.call_id:
+            raise ValueError("The current call changed. Check the live action list.")
+        items = session.action_context["candidates"]
+        item = next((a for a in items if a["id"] == body.get("id")), None)
+        decision = body.get("decision")
+        if decision not in ("kept", "dismissed") or (item is None and not body.get("new")):
+            raise ValueError("Choose an action and whether to keep it.")
+        if item is None:
+            if len(items) >= 100:
+                raise ValueError("The live list already has 100 actions.")
+            fields = closeout.normalize_action(
+                {**body, "id": closeout.action_id(os.urandom(32).hex())}, final=False)
+            items.append(dict(fields, decision="kept", kind="new"))
+        else:
+            if "text" in body:
+                revised = closeout.normalize_action({**item, **body, "id": item["id"]}, final=False)
+                item["edited"] = item.get("edited", False) or any(item.get(k) != v for k, v in revised.items())
+                item.update(revised)
+            item["decision"] = decision
+        return session.action_context
+
+    return await closeout_response(request, change, write=True)
+
+
+def load_owner_review(call_id: str) -> dict:
+    review = closeout.read_review(call_id)
+    closeout.log_findings(call_id, review["findings"])
+    plan = review.get("plan")
+    by_id = {a["id"]: a for a in review["candidates"]}
+    actions = plan["actions"] if review["status"] == "filed" and plan else [
+        a for a in review["candidates"] if a["decision"] in closeout.IN_REVIEW
+    ]
+    lines = closeout.review_lines(call_id) if actions else {}
+    described = []
+    for action in actions:
+        original = by_id.get(action["id"], {})
+        line = action.get("line", original.get("line"))
+        source = lines.get(line) if type(line) is int else None
+        proposal = original.get("proposal_line")
+        described.append(dict(action, line=line, source=source,
+                              proposal_source=lines.get(proposal),
+                              needs_details=not source or not closeout.named_owner(action["owner"])
+                              or (proposal is not None and proposal not in lines)))
+    return {
+        **{k: v for k, v in review.items() if k not in ("plan", "candidates", "approval_started")},
+        "destination": plan["destination"] if review["status"] == "filed" and plan else None,
+        "actions": described,
+    }
+
+
+@mcp.custom_route("/api/actions/review", methods=["POST"])
+async def api_action_review(request: Request) -> Response:
+    def review(body):
+        call_id = body.get("call_id")
+        if call_id is None:
+            saved = store.read_index()
+            if not saved:
+                raise ValueError("There is no saved call to review yet.")
+            call_id = saved[0]["id"]
+        return load_owner_review(str(call_id))
+
+    return await closeout_response(request, review, write=True)
+
+
+@mcp.custom_route("/api/actions/review-edit", methods=["POST"])
+async def api_action_review_edit(request: Request) -> Response:
+    def edit(body):
+        call_id = str(body.get("call_id", ""))
+        closeout.edit_review(call_id, body)
+        return load_owner_review(call_id)
+
+    return await closeout_response(request, edit, write=True)
+
+
+@mcp.custom_route("/api/actions/review-lines", methods=["POST"])
+async def api_action_review_lines(request: Request) -> Response:
+    return await closeout_response(
+        request, lambda b: list(closeout.review_lines(str(b.get("call_id", ""))).values()), write=True
+    )
+
+
+@mcp.custom_route("/api/actions/preview", methods=["POST"])
+async def api_action_preview(request: Request) -> Response:
+    return await closeout_response(
+        request, lambda b: closeout.preview(str(b.get("call_id", "")), b.get("recap", ""), b.get("actions")), write=True)
+
+
+@mcp.custom_route("/api/actions/approve", methods=["POST"])
+async def api_action_approve(request: Request) -> Response:
+    return await closeout_response(
+        request, lambda b: closeout.approve(str(b.get("call_id", "")), str(b.get("plan", ""))), write=True)
+
+
+@mcp.custom_route("/api/actions/cancel", methods=["POST"])
+async def api_action_cancel(request: Request) -> Response:
+    return await closeout_response(request, lambda b: closeout.cancel(str(b.get("call_id", ""))), write=True)
+
+
+@mcp.custom_route("/api/actions/refresh", methods=["POST"])
+async def api_action_refresh(request: Request) -> Response:
+    def refresh(body):
+        call_id = str(body.get("call_id", ""))
+        review = closeout.read_review(call_id)
+        if review["status"] != "pending" or not review["client"]:
+            raise ValueError("This review is already closed or has no client.")
+        current = closeout.Sheet.read(review["client"]).open_actions()
+        known = {row["id"]: row["base"] for row in current}
+        review["candidates"] = [row for row in review["candidates"]
+                                if row["kind"] != "update" or known.get(row["id"]) == row["base"]]
+        review["prior"] = current
+        review.pop("plan", None)
+        review.pop("approval_started", None)
+        closeout.save_review(review)
+        return load_owner_review(call_id)
+
+    return await closeout_response(request, refresh, write=True)
+
+
 @mcp.custom_route("/api/start", methods=["POST"])
-async def api_start(_: Request) -> Response:
-    return await _action(start_session)
+async def api_start(request: Request) -> Response:
+    body = await _body(request)
+    return await _action(lambda: start_session(require_client_choice=True, expected_client=body.get("client")))
 
 
 @mcp.custom_route("/api/stop", methods=["POST"])
@@ -2103,6 +2316,7 @@ def invalidate(line: dict) -> None:
         if affected:
             item.high_passes, item.evidence_rev, item.scored_rev, item.pass_lines = 0, "", "", []
             item.counted_revs = []
+            item.partial_at_stop = False
             if isinstance(item, Question):
                 item.clear_parts()
     clear_scores()

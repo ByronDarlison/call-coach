@@ -47,6 +47,7 @@ class Item:
     skip_reason: str | None = None
     plan_review: dict | None = None
     review_after: int | None = None  # superseded evidence before this turn cannot tick it again
+    partial_at_stop: bool = False
 
     @property
     def answered(self) -> bool:
@@ -59,13 +60,14 @@ class Item:
     @property
     def partial(self) -> bool:
         """Asked, not ticked, but Jev saw part of an answer."""
-        return self.status == "open" and self.asked and self.best_score >= 0.3
+        return self.status == "open" and (self.partial_at_stop or (self.asked and self.best_score >= 0.3))
 
     def decide(self, status: str, by: str, score: float | None = None, reason: str | None = None) -> None:
         self.status, self.decided_by, self.decision_score = status, by, score
         self.decided_at = datetime.now().strftime("%H:%M:%S")
         self.skip_reason = reason if status == "skipped" else None
         self.manual = by in ("you", "ai")
+        self.partial_at_stop = False
 
     def record(self) -> dict:
         out = asdict(self)
