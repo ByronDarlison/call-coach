@@ -140,6 +140,7 @@ class Session:
         self.terms: list[str] = []  # names and terms from ## Terms, for Whisper and Jev, never scored
         self.closing_nudged = False
         self.shown_minute: int | None = None
+        self.screen_notified: set[str] = set()  # listed questions already named in a screen-share notice
 
     @property
     def running(self) -> bool:
@@ -485,10 +486,41 @@ async def commit_segment(seg: Segment) -> None:
             line["failed"] = True
         session.lines.append(line)
     session.touch(line)
+    if seg.speaker == "Them" and not seg.failed:
+        maybe_screen_share_notice(line["text"])
     if session.call_id and session.started:
         closeout.observe(session.action_context, line, session.call_id, session.started.date())
     schedule_review(line)
     await session.bump()
+
+
+_SCREEN_SHARE = re.compile(
+    r"\b(?:sharing|share|shared)\b(?:\s+\w+){0,6}\s+(?:screens?|documents?)\b|\bscreens?[\s-]?shar(?:e|ing|ed)\b",
+    re.IGNORECASE)
+
+
+def maybe_screen_share_notice(text: str) -> bool:
+    """When the other person says they are sharing a screen, ask Byron to tick the open question by hand.
+
+    The match is local. It never calls Jev, never ticks, and never stops the call. One notice per question."""
+    if not _SCREEN_SHARE.search(text or ""):
+        return False
+    item = None
+    for event in session.asked:
+        if not event.is_main:
+            continue
+        try:
+            found = session.find(event.key)
+        except RuntimeError:
+            continue
+        if isinstance(found, Question) and found.status == "open":
+            item = found
+    if item is None or item.key in session.screen_notified:
+        return False
+    session.screen_notified.add(item.key)
+    first = item.parts[0] if item.parts else item.text
+    session.notice(f"They are sharing their screen. If it answered question {item.number} ({first}), tick it by hand.")
+    return True
 
 
 def joinable_line(seg: Segment) -> dict | None:
@@ -1316,6 +1348,7 @@ def reset_call() -> None:
     session.replay_clock, session.held, session.base_status = 0.0, [], ""
     session.loose_issued, session.updates = 0, []
     session.closing_nudged, session.shown_minute = False, None
+    session.screen_notified = set()
     session.state, session.reviewing_saved = "idle", False
     session.preparation, session.client_hint = None, None
     session.action_context = closeout.new_context()
