@@ -14,13 +14,15 @@ from . import scoring_scenarios as sc
 
 EXPECTED = {  # question -> the pass it first ticks on
     # From the PR 13 review, round 2 (regressions against main, now matching main):
-    "continued_speech_window": {"1": 2},
-    "fit_failed_asked_during_window": {"2": 1},
+    # call-coach#19: talk from before a question was asked never ticks it live (the Stop pass may credit
+    # it, labelled as answered elsewhere), so these window-only answers no longer tick during the call.
+    "continued_speech_window": {},
+    "fit_failed_asked_during_window": {},
     "stretch_interleave_reask": {"1": 1},
     # Parity with main:
     "normal_two_passes": {"1": 2},
     "failed_line_then_new_evidence": {"2": 3},
-    "failed_fit_window": {"1": 2},
+    "failed_fit_window": {},
     "reask_during_stretch_wait": {"1": 3},
     "answer_before_question": {"2": 2},
     # The round-4 defects in main: main ticks 2 and 1 here wrongly, and never ticks 1 in the last.

@@ -47,11 +47,15 @@ class Scripted(FakeJev):
     def __init__(self, answer):
         super().__init__()
         self.answer, self.sent, self.gate, self.during = answer, [], None, None
+        self.needs_line = None  # when set, a request whose lines leave out this id gets 0.1 for every answer
 
     async def score(self, lines, items, with_fit=True, purpose="answers", only=None):
         names = {n for i in items for n in score_names(i, with_fit)}
         names = sorted(names if only is None else names & only)
         self.sent.append((purpose, names))
+        if self.needs_line is not None and self.needs_line not in [l["id"] for l in lines]:
+            names_ = {n: (1.0 if n.startswith("v") else 0.1) for n in names}
+            return scores_from_names(items, names_, with_fit)
         if self.during:
             self.during(purpose)
         if self.gate:
@@ -126,23 +130,23 @@ class ApplyCachedTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(q1.answered)  # the cached answer applies now
         self.assertEqual(sum(names.count("a1") for _, names in jev.sent), 1)  # and was not asked again
 
-    async def test_answers_cached_before_a_question_was_asked_count_once_it_is(self):
+    async def test_answers_given_before_a_question_was_asked_do_not_tick_it_live(self):
         s = session()
         # Early in a call: the answer comes first, and the question is asked afterwards.
         s.lines = [line(0, "Them", "We talked to fifteen; self-serve stays on."), line(1, "You", "Okay."),
                    line(2, "Them", "And the CEO is on side."), line(3, "You", "Good."),
                    line(4, "You", "What did the trade show teach you?"), line(5, "Them", "As I said.")]
         app.jev = jev = Scripted(lambda name: 0.7 if name.startswith("a2") else 0.1)
+        jev.needs_line = 0  # the answer is in line 0: "As I said." alone answers nothing
         await app.score_pass(now=100.0)
         q2 = s.questions[1]
-        self.assertEqual(q2.status, "open")  # 0.7 is under the 0.9 bar for a question not asked yet
-        window_rev = app.revision(app.evidence_lines(0, None))
-        app.mark_asked("2", s.lines[4])  # with the earlier talk, its stretch is exactly the evidence scored
-        self.assertEqual(app.revision(app.evidence_lines(app.stretch_start(q2), q2.stretch_end)), window_rev)
-        sent = len(jev.sent)
+        self.assertEqual(q2.status, "open")
+        app.mark_asked("2", s.lines[4])
+        # call-coach#19: its live evidence starts at the ask (with the interviewer's lead-in), never earlier.
+        self.assertEqual([l["id"] for l in app.evidence_lines(app.stretch_start(q2), q2.stretch_end)], [3, 4, 5])
         await app.score_pass(now=104.0)
-        self.assertTrue(q2.answered)  # the same answers, now against the bar for an asked question
-        self.assertFalse(any(n.startswith("a2") for _, names in jev.sent[sent:] for n in names))
+        await app.score_pass(now=200.0)
+        self.assertFalse(q2.answered)  # the earlier answer is left for the Stop pass, which labels it
 
     async def test_applying_the_same_answers_again_adds_no_pass(self):
         s = session()
@@ -166,12 +170,12 @@ class AskedDuringWindowTests(unittest.IsolatedAsyncioTestCase):
                    line(2, "Them", "And the CEO is on side."), line(3, "You", "Good."),
                    line(4, "You", "What did the trade show teach you?"), line(5, "Them", "As I said.")]
         app.jev = jev = Scripted(lambda name: 0.7 if name.startswith(("a2", "f2")) else 0.1)
+        jev.needs_line = 0  # the answer is in line 0: "As I said." alone answers nothing
         jev.during = lambda purpose: app.mark_asked("2", s.lines[4]) if purpose == "answers" else None
         await app.score_pass(now=100.0)
         q2 = s.questions[1]
-        self.assertEqual(q2.early_line, 0)  # the window's answers still mark the earlier talk
-        self.assertTrue(q2.answered)  # its stretch is that window: the cached answers count at the asked bar
-        self.assertEqual([p for p, _ in jev.sent], ["answers"])  # no stretch request was needed
+        self.assertIsNone(q2.early_line)  # earlier talk is not evidence for a question asked after it
+        self.assertFalse(q2.answered)  # call-coach#19: no live tick from talk before the question
 
 
 class CountedOnceTests(unittest.IsolatedAsyncioTestCase):
