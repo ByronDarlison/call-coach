@@ -36,6 +36,7 @@ DEFAULTS = {
     "reask": 0.5,  # a question that would go off the list is checked once more as a re-ask of a listed one...
     "reask_current": 0.35,  # ...with a lower bar for the question being discussed (README, "Re-asks")
     "part_share": 1.0,  # a question with several lines ticks once this share of its lines is answered
+    "scope": 0.5,  # an answer counts only when its timeframe and event match this clearly (README, call-coach#14)
     "stop_any": 0.7,  # at Stop, one clearly answered ask is evidence of partial coverage
     "no_match": 0.6,  # "none of these" must be this clear before a turn can become an off-list question
     "question": 0.6,  # tested: real questions 0.97 to 0.98, "Okay, great" 0.12
@@ -71,7 +72,11 @@ NUMBERS = ("If what it asks for is a number, an amount or a date, Them must give
 ANY_ASK = ("Somewhere in these turns Them directly answers at least one of the things this question asks, whether "
            "or not the interviewer asked it; the others may be left unanswered. Talking about the same subject "
            "without answering any of them does not count.")
-ANSWER_SCOPE = ("The answer must match the requested timeframe, population, counting basis, and event. "
+SHORT = ("A short reply counts: one word, a name, a number, or a plain yes or no that answers the question is a "
+         "complete answer.")
+ANSWER_SCOPE = ("The answer must match the requested timeframe, population, counting basis, and event. A reply "
+                "given to the question as it was asked has the requested scope, however short, unless it names a "
+                "different timeframe, population or event. "
                 "Future staffing does not answer current staffing. A date for providing a plan or estimate "
                 "does not answer when the operational result will be achieved. A later explicit correction "
                 "supersedes the earlier answer. Related information alone does not count.")
@@ -448,7 +453,7 @@ class JevClient:
         scope = (CONVERSATION_SCOPE if is_conversation_count(item.text) else "") + ANSWER_SCOPE
         out = {f"a{slug}": {"type": "noul", "instructions": (
             f"Them has directly answered each distinct ask in this question in their own words, possibly across "
-            f"several turns. A reply that covers only one of several asks is incomplete. "
+            f"several turns. A reply that covers only one of several asks is incomplete. {SHORT} "
             f"{NOT_AN_ANSWER} {NUMBERS} The question: {quoted}")}}
         out[f"v{slug}"] = {"type": "noul", "instructions": (
             f"Them supplies an answer to this question or one of its parts with the requested scope. "
@@ -460,11 +465,11 @@ class JevClient:
             part_scope = (CONVERSATION_SCOPE if is_conversation_count(part) else "") + ANSWER_SCOPE
             out[f"a{slug}p{n}"] = {"type": "noul", "instructions": fit_units(
                 f"Them has answered this one part of a longer question in their own words, possibly across "
-                f"several turns. {NOT_AN_ANSWER} {NUMBERS} {part_scope} The part: {json.dumps(part, ensure_ascii=False)}. "
+                f"several turns. {SHORT} {NOT_AN_ANSWER} {NUMBERS} {part_scope} The part: {json.dumps(part, ensure_ascii=False)}. "
                 f"The whole question, for context only: {quoted}", MAX_INSTRUCTION_UNITS)}
         if any_ask:
             out[f"s{slug}"] = {"type": "noul", "instructions": fit_units(
-                f"{ANY_ASK} {NOT_AN_ANSWER} {NUMBERS} {scope} The question: {quoted}", MAX_INSTRUCTION_UNITS)}
+                f"{ANY_ASK} {SHORT} {NOT_AN_ANSWER} {NUMBERS} {scope} The question: {quoted}", MAX_INSTRUCTION_UNITS)}
         if with_fit:
             out[f"f{slug}"] = {"type": "noul", "instructions": (
                 f"Given the last few things Them said, this would be a natural next question to ask "
@@ -704,7 +709,7 @@ def apply_scores(items: list, scores: dict, revisions: dict[str, str], limits: d
             item.fit_score = fit  # next-question fit is useful even when there is no scoped answer yet
         if item.key + "/scope" in scores:
             scope = scores[item.key + "/scope"][0]
-            if scope is None or scope < 0.9:
+            if scope is None or scope < limits.get("scope", DEFAULTS["scope"]):
                 continue
         rev = revisions.get(item.key, "")
         parts_done = apply_parts(item, scores, rev, limits, evidence)
@@ -760,7 +765,7 @@ def apply_final_scores(items: list, scores: dict, limits: dict, sources: dict | 
     for item in items:
         if item.key + "/scope" in scores:
             scope = scores[item.key + "/scope"][0]
-            if scope is None or scope < 0.9:
+            if scope is None or scope < limits.get("scope", DEFAULTS["scope"]):
                 continue
         answered = scores.get(item.key, (None, None))[0]
         any_ask = scores.get(any_key(item.key), (None, None))[0]

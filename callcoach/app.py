@@ -1071,7 +1071,7 @@ async def final_scores(timeout: float | None = None) -> str | None:
         # Never combine a high answer from one chunk with scope validation from another.
         for item in items:
             scope = scores.get(item.key + "/scope")
-            if scope is not None and (scope[0] is None or scope[0] < 0.9):
+            if scope is not None and (scope[0] is None or scope[0] < limits["scope"]):
                 return
         for key, (answered, _) in scores.items():
             if answered is not None and (best.get(key, (None,))[0] or -1) < answered:
