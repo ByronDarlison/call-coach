@@ -38,6 +38,7 @@
   #bar.warn { display: block; color: var(--warn); background: var(--warn-soft); }
   #bar.error { display: block; color: var(--error); background: var(--error-soft); font-weight: 600; }
   #meta { font-size: 12.5px; color: var(--muted); margin-left: auto; text-align: right; }
+  #meta .time.warn { color: var(--warn); font-weight: 600; }
   #recording { display: none; color: var(--error); font-weight: 700; font-size: 12.5px; }
   main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 0; }
   section { overflow-y: auto; padding: 16px; min-height: 0; position: relative; }
@@ -509,7 +510,14 @@ function renderHeader(s) {
   if (s.usage) parts.push(`Jev: ${s.usage.requests} checks, ${s.usage.cost_complete === false ? "at least" : "about"} $${s.usage.estimated_cost_usd.toFixed(3)}`);
   if (s.sends_text_to) parts.push(`Text checked by ${s.sends_text_to}`);
   parts.push("Use headphones.");
-  $("meta").textContent = parts.join(" · ");
+  const meta = $("meta");
+  meta.replaceChildren();
+  if (s.running && s.clock && s.clock.text) {
+    meta.appendChild(el("span", s.clock.warn ? "time warn" : "time", s.clock.text));
+    meta.appendChild(document.createTextNode(" · " + parts.join(" · ")));
+  } else {
+    meta.textContent = parts.join(" · ");
+  }
   $("recording").style.display = s.recording_audio ? "inline" : "none";
   $("recording").textContent = s.recording_audio ? `● Recording audio to ${s.recording_audio}` : "";
 }

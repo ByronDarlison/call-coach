@@ -136,6 +136,9 @@ class Session:
         self.preparation: dict | None = None  # None means Start must wait for the owner's confirmation
         self.action_context = closeout.new_context()
         self.closeout_problem: str | None = None
+        self.planned_minutes: int | None = None  # from the questions file; nothing about time shows without it
+        self.closing_nudged = False
+        self.shown_minute: int | None = None
 
     @property
     def running(self) -> bool:
@@ -300,6 +303,7 @@ class Session:
             "recording_audio": os.environ.get("CALL_COACH_DEBUG_AUDIO"),
             "audio_source": load_settings().get("app"),
             "partial": self.partial,
+            "clock": clock_view(),
         }
         if with_review:
             snap["date_reviews"] = date_reviews(review_lines, self.started.year) if self.started else []
@@ -1005,11 +1009,71 @@ async def jev_loop() -> None:
         jev_health()
 
 
+def clock_view() -> dict | None:
+    """Elapsed and remaining time, in whole minutes, while a planned call is running.
+    Nothing when the call is not running or the file has no planned length."""
+    if not session.running or not session.planned_minutes:
+        return None
+    elapsed = int(audio_now() // 60)
+    left = session.planned_minutes - elapsed
+    if left >= 0:
+        text = f"{elapsed} min in · {left} min left"
+    else:
+        text = f"{elapsed} min in · {-left} min over"
+    return {"text": text, "warn": left <= 10}
+
+
+def closing_questions() -> list[Question] | None:
+    """Open questions in the last section that holds questions.
+    None when the file has no sections, so the nudge names no questions.
+    A section with no questions, including Terms, never becomes the last section."""
+    if not session.questions or all(q.section is None for q in session.questions):
+        return None
+    section = next(q.section for q in reversed(session.questions) if q.section)
+    return [q for q in session.questions if q.section == section and q.status == "open"]
+
+
+def closing_nudge_text() -> str:
+    base = "About 10 minutes left: move to Closing"
+    open_qs = closing_questions()
+    if not open_qs:
+        return base
+    names = " ".join(
+        f"{q.number}. {(q.parts[0] if q.parts else q.text).strip()}" for q in open_qs)
+    return f"{base}. Still open: {names}"
+
+
+def maybe_closing_nudge() -> bool:
+    """One suggestion the first time 10 minutes or less remain. Never stops the call."""
+    if not session.running or not session.planned_minutes or session.closing_nudged:
+        return False
+    if session.planned_minutes * 60 - audio_now() > 10 * 60:
+        return False
+    session.closing_nudged = True
+    session.notice(closing_nudge_text())
+    return True
+
+
+def note_clock_minute() -> bool:
+    """True when the displayed minute changed, so a quiet call still refreshes the time."""
+    if not session.running or not session.planned_minutes:
+        return False
+    minute = int(audio_now() // 60)
+    if minute == session.shown_minute:
+        return False
+    session.shown_minute = minute
+    return True
+
+
 async def release_loop() -> None:
     while session.running:
         await asyncio.sleep(TICK)
         if session.held:
             await release_held()
+        minute_changed = note_clock_minute()
+        nudged = maybe_closing_nudge()
+        if minute_changed or nudged:
+            await session.bump()
 
 
 def chunks(lines: list[dict], limit: int = 11000) -> list[list[dict]]:
@@ -1147,6 +1211,7 @@ def load_questions(path: Path, text: str | None = None) -> None:
         raise RuntimeError(f"Could not load {path.name}: {exc}")
     reset_call()
     session.questions_path, session.title, session.questions = path, parsed.title, parsed.questions
+    session.planned_minutes = parsed.planned_minutes
     session.client_hint = closeout.suggested_client(path, text)
     sections = len({q.section for q in parsed.questions if q.section})
     session.say(f"Loaded {len(parsed.questions)} questions" + (f" in {sections} sections" if sections else "")
@@ -1160,6 +1225,7 @@ def reset_call() -> None:
     session.call_id, session.started, session.usage, session.names = None, None, None, {}
     session.replay_clock, session.held, session.base_status = 0.0, [], ""
     session.loose_issued, session.updates = 0, []
+    session.closing_nudged, session.shown_minute = False, None
     session.state, session.reviewing_saved = "idle", False
     session.preparation, session.client_hint = None, None
     session.action_context = closeout.new_context()
