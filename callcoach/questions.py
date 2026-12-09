@@ -21,7 +21,7 @@ MAX_NOTE_CHARS = 2000  # per question: the notes and opening lines together
 class Item:
     """Shared fields for questions and follow-ups.
 
-    status: "open", "answered", "skipped" or "deferred". Who decided is in decided_by ("jev", "jev at stop", "you", "ai");
+    status: "open", "answered", "skipped" or "deferred". Who decided is in decided_by ("jev", "jev at stop", "jev, answered elsewhere", "you", "ai");
     manual means a person or the AI decided, and Jev leaves the item alone until it is set back to automatic.
     """
 

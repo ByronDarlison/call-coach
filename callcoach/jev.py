@@ -735,11 +735,28 @@ def decision_score(item, answered: float | None) -> float | None:
     return max(getattr(item, "part_best", None) or [], default=None)
 
 
-def apply_final_scores(items: list, scores: dict, limits: dict, sources: dict | None = None) -> None:
+ELSEWHERE = "jev, answered elsewhere"
+JEV_DECIDERS = ("jev", "jev at stop", ELSEWHERE)  # automatic ticks: a correction or contradiction can reopen them
+
+
+def answered_inside(item, inside: dict, limits: dict) -> bool:
+    """Whether the scores read from the question's own stretch (from where it was asked) carry its tick."""
+    bar = bar_for(item, limits)
+    total = len(scored_parts(item))
+    if total:
+        hits = sum(1 for n in range(total) if (inside.get(part_key(item.key, n), (None,))[0] or -1) >= bar)
+        return hits >= parts_needed(total, limits)
+    return (inside.get(item.key, (None,))[0] or -1) >= bar
+
+
+def apply_final_scores(items: list, scores: dict, limits: dict, sources: dict | None = None,
+                       inside: dict | None = None) -> None:
     """At Stop there is no second pass to wait for, so one score over the bar is enough to tick. sources
     gives, by key, the transcript line ids each best score was read from. An answer to one of a question's
     asks, given anywhere in the call, is partial evidence once over stop_any. A multipart question
-    needs its individual parts to meet the completion bar, just as during the live pass."""
+    needs its individual parts to meet the completion bar, just as during the live pass. inside holds the
+    scores read from each question's own stretch only; a tick they do not carry rests on an answer given
+    elsewhere in the call (before the question was asked, or under another one) and is labelled so."""
     for item in items:
         if item.key + "/scope" in scores:
             scope = scores[item.key + "/scope"][0]
@@ -754,6 +771,7 @@ def apply_final_scores(items: list, scores: dict, limits: dict, sources: dict | 
         if item.manual or item.status != "open" or by_hand(item):
             continue
         if parts_done or (not scored_parts(item) and answered is not None and answered >= bar_for(item, limits)):
-            item.decide("answered", "jev at stop", decision_score(item, answered))
+            label = "jev at stop" if answered_inside(item, inside or {}, limits) else ELSEWHERE
+            item.decide("answered", label, decision_score(item, answered))
         elif any_ask is not None and any_ask >= limits.get("stop_any", DEFAULTS["stop_any"]):
             item.partial_at_stop = True

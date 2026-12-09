@@ -43,7 +43,7 @@ from . import closeout, security, store
 from .audio import Pipeline, Segment
 from .review import DATE, answer_review, date_reviews, date_value, plan_review, plan_review_dates
 from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
-                  score_names, scored_parts, scores_from_names, thresholds, turns_json, by_hand)
+                  score_names, scored_parts, scores_from_names, thresholds, turns_json, by_hand, JEV_DECIDERS)
 from .doctor import model_path
 from .questions import (MAX_FILE_BYTES, Followup, Item, Question, parse_questions, render_results,
                         render_transcript)
@@ -728,8 +728,13 @@ def mark_asked(key: str, line: dict) -> None:
 
 # ---------- Jev scoring ----------
 
-def evidence_lines(start: int | None, end: int | None) -> list[dict]:
-    lo = max(0, (start or 0) - 1)
+def evidence_lines(start: int | None, end: int | None, lead_in: bool = True) -> list[dict]:
+    """The usable lines from start to end. With lead_in, the line before start is kept only when it is the
+    interviewer's own lead-in: the other speaker's earlier words answer something else, never the question
+    asked after them (call-coach#19)."""
+    lo = max(0, (start or 0) - (1 if lead_in else 0))
+    if lo < (start or 0) and lo < len(session.lines) and session.lines[lo]["speaker"] != "You":
+        lo += 1
     hi = len(session.lines) if end is None else end
     return [l for l in session.lines[lo:hi] if usable(l)]
 
@@ -798,7 +803,7 @@ async def reconsider_answers(max_items: int | None = 4) -> bool:
     seen = cache.setdefault("answer_reviews", {})
     candidates = []
     for item in session.items():
-        if item.status != "answered" or item.manual or by_hand(item) or item.decided_by not in ("jev", "jev at stop"):
+        if item.status != "answered" or item.manual or by_hand(item) or item.decided_by not in JEV_DECIDERS:
             continue
         if not item.decision_lines:
             continue
@@ -899,7 +904,7 @@ async def score_pass(now: float | None = None) -> bool:
         if kept:  # apply now, before the next wait can change this evidence again
             session.refresh_stretches()
             now_items = [i for i in items if i.status == "open" and not i.manual
-                         and revision(evidence_lines(i.review_after + 1, None) if i.review_after is not None
+                         and revision(evidence_lines(i.review_after, None, lead_in=False) if i.review_after is not None
                                       else evidence_lines(stretch_start(i), i.stretch_end)) == rev]
             changed |= apply_stretch(rev, lines, now_items)
     changed |= apply_cached()
@@ -926,12 +931,15 @@ def apply_window(window: list[dict], rev: str, items: list[Item]) -> bool:
     if not have or not items:
         return False
     scores = scores_from_names(items, have, True)
+    # Live ticks rest only on what Them said after a question was asked, so the latest talk never ticks a
+    # question that was not asked before it began (call-coach#19). It still informs the next pick; an answer
+    # given before the question is credited, and labelled, by the Stop pass.
+    before = (session.next_item()[0], [i.fit_score for i in items])
     for item in items:
-        found = [scores.get(item.key, (None, None))[0]] + [scores.get(part_key(item.key, n), (None, None))[0]
-                                                           for n in range(len(scored_parts(item)))]
-        if item.early_line is None and max([v for v in found if v is not None], default=-1.0) >= limits["answered"]:
-            item.early_line = window[0]["id"]  # earlier talk that may already answer it (or a line of it)
-    return decide(items, scores, {i.key: rev for i in items}, window)
+        fit = scores.get(item.key, (None, None))[1]
+        if fit is not None:
+            item.fit_score = fit
+    return (session.next_item()[0], [i.fit_score for i in items]) != before
 
 
 def apply_stretch(rev: str, lines: list[dict], items: list[Item]) -> bool:
@@ -974,7 +982,7 @@ def stretch_groups(open_: list[Item]) -> dict[str, tuple[list[dict], list[Item]]
     for item in open_:
         if item.asked_line is None:
             continue
-        lines = (evidence_lines(item.review_after + 1, None) if item.review_after is not None
+        lines = (evidence_lines(item.review_after, None, lead_in=False) if item.review_after is not None
                  else evidence_lines(stretch_start(item), item.stretch_end))
         if lines:
             groups.setdefault(revision(lines), (lines, []))[1].append(item)
@@ -1044,16 +1052,17 @@ async def final_scores(timeout: float | None = None) -> str | None:
     open_ = [i for i in session.items() if i.status == "open" and not i.manual]
     best: dict[str, tuple[float | None, None]] = {}
     source: dict[str, list[int]] = {}
-    jobs: list[tuple[list[dict], list[Item]]] = []
+    inside: dict[str, tuple[float | None, None]] = {}  # best scores from each question's own stretch only
+    jobs: list[tuple[list[dict], list[Item], bool]] = []
     for item in [i for i in open_ if i.asked_line is not None]:
-        jobs += [(part, [item]) for part in chunks(evidence_lines(stretch_start(item), item.stretch_end))]
+        jobs += [(part, [item], True) for part in chunks(evidence_lines(stretch_start(item), item.stretch_end))]
     whole_call = [i for i in open_ if i.asked_line is None or isinstance(i, Question)]
     for part in chunks(evidence_lines(0, None)):
-        jobs += [(part, [item]) for item in whole_call]  # one item a request: its scores do not hang on the others
+        jobs += [(part, [item], False) for item in whole_call]  # one item a request: scores stay independent
     unanswered = 0
     gate = asyncio.Semaphore(FINAL_CONCURRENCY)
 
-    async def run(part: list[dict], items: list[Item]) -> None:
+    async def run(part: list[dict], items: list[Item], own_stretch: bool) -> None:
         nonlocal unanswered
         async with gate:
             scores = await jev.score(part, items, with_fit=False, purpose="final", any_ask=True)
@@ -1067,8 +1076,10 @@ async def final_scores(timeout: float | None = None) -> str | None:
         for key, (answered, _) in scores.items():
             if answered is not None and (best.get(key, (None,))[0] or -1) < answered:
                 best[key], source[key] = (answered, None), [l["id"] for l in part]
+            if own_stretch and answered is not None and (inside.get(key, (None,))[0] or -1) < answered:
+                inside[key] = (answered, None)
 
-    tasks_ = [asyncio.create_task(run(part, items)) for part, items in jobs]
+    tasks_ = [asyncio.create_task(run(part, items, own)) for part, items, own in jobs]
     late: set = set()
     try:
         if tasks_:
@@ -1077,7 +1088,7 @@ async def final_scores(timeout: float | None = None) -> str | None:
         for t in tasks_:
             t.cancel()
         await asyncio.gather(*tasks_, return_exceptions=True)
-        apply_final_scores(open_, best, limits, source)
+        apply_final_scores(open_, best, limits, source, inside)
         for item in open_:
             if item.status == "answered":
                 ids = {i for part in part_lines(item) for i in part}
@@ -2310,7 +2321,7 @@ def invalidate(line: dict) -> None:
         # The evidence Jev actually used: the tick's lines and every counted pass still contributing.
         rested_on = line["id"] in item.decision_lines or any(line["id"] in p for p in item.pass_lines + part_lines(item))
         affected = rested_on or on_line
-        if item.decided_by in ("jev", "jev at stop") and affected:
+        if item.decided_by in JEV_DECIDERS and affected:
             item.status, item.decided_by, item.decided_at, item.decision_score = "open", None, None, None
             item.decision_lines = []
         if affected:

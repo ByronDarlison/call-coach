@@ -184,7 +184,7 @@ class PartTests(unittest.TestCase):
                                       part_key("2", 2): (0.58, None)}, LIMITS)
         self.assertTrue(self.q.partial)
         apply_final_scores([self.q], {part_key("2", 1): (0.55, None)}, LIMITS)
-        self.assertEqual(self.q.decided_by, "jev at stop")
+        self.assertEqual(self.q.decided_by, "jev, answered elsewhere")  # none of it from its own stretch
 
     def test_one_line_of_three_is_partly_answered(self):
         apply_final_scores([self.q], {"2": (0.12, None), part_key("2", 1): (0.6, None)}, LIMITS)
@@ -276,7 +276,7 @@ class PartEvidenceTests(unittest.IsolatedAsyncioTestCase):
         app.jev = Outside()
         await app.final_scores()
         q = s.questions[1]
-        self.assertEqual(q.decided_by, "jev at stop")
+        self.assertEqual(q.decided_by, "jev, answered elsewhere")  # line 0 is before it was asked
         self.assertIn(0, q.decision_lines)
         s.lines[0]["text"] = "We have not started yet."
         app.invalidate(s.lines[0])
@@ -588,7 +588,7 @@ class LinesWithoutMainScoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.q.decision_score, 0.7)
 
     def test_at_stop(self):
-        apply_final_scores([self.q], parts(0.5, 0.5, 0.5), LIMITS)
+        apply_final_scores([self.q], parts(0.5, 0.5, 0.5), LIMITS, inside=parts(0.5, 0.5, 0.5))
         self.assertEqual(self.q.decided_by, "jev at stop")
 
     def test_manual_and_ticked_items_are_still_left_alone(self):
@@ -619,7 +619,7 @@ class LinesWithoutMainScoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(scores["2"][0])  # the main point's request failed
         for q in qs:
             q.asked = True
-        apply_final_scores(qs, scores, LIMITS)
+        apply_final_scores(qs, scores, LIMITS, inside=scores)
         self.assertEqual(qs[1].decided_by, "jev at stop")
 
 

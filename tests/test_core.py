@@ -122,7 +122,7 @@ class ScoreTests(unittest.TestCase):
         apply_final_scores([q], {"1": (0.8, None)}, LIMITS)
         self.assertFalse(q.answered)
         apply_final_scores([q], {"1": (0.92, None)}, LIMITS)
-        self.assertEqual(q.decided_by, "jev at stop")
+        self.assertEqual(q.decided_by, "jev, answered elsewhere")  # never asked: credited from elsewhere
 
 
 class JevResponseTests(unittest.IsolatedAsyncioTestCase):
