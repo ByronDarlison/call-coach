@@ -69,7 +69,7 @@ CUT_WAIT = 14.0  # a turn cut at 12 seconds waits this long for the rest of it
 MAX_TURN_CHARS = 1500  # a longer monologue is reviewed in parts, so flags are not held back for minutes
 TICK = 0.25
 CONTEXT_TURNS, CONTEXT_SECONDS = 6, 90
-OFF_LIST_MIN_WORDS = 6
+OFF_LIST_MIN_WORDS = 3  # a recorded off-list question, after the lead-in is trimmed
 FOLLOW_UP_COOLDOWN = 20.0  # seconds between follow-up flags, unless a later answer is clearly stronger
 WRAP_NOTICE_EVERY = 60.0
 CHECKPOINT_EVERY = 5.0
@@ -648,6 +648,90 @@ def previous_question(line: dict) -> str | None:
                  if l["speaker"] == "You" and l.get("is_question")), None)
 
 
+_STRONG_WORD = {"what", "why", "how", "who", "whom", "whose", "when", "where", "which"}
+_AUX_WORD = {"is", "are", "was", "were", "do", "does", "did", "can", "could", "would", "will", "should",
+             "shall", "have", "has", "had", "may", "might"}
+_FILLER_WORD = {"so", "and", "but", "well", "okay", "ok", "yeah", "yes", "no", "um", "uh", "sure", "oh",
+                "hey", "now", "then", "just", "right", "meaning"}
+_TAG_WORD = {"right", "correct", "yeah", "yes", "no", "okay", "ok"}
+_STRONG_PAIR = re.compile(
+    r"\b(what|why|how|who|whom|whose|when|where|which)\s+"
+    r"(?:is|are|was|were|do|does|did|would|will|can|could|should|has|have|had|about)\b",
+    re.IGNORECASE)
+
+
+def _word(text: str) -> str:
+    match = re.match(r"[A-Za-z']+", text)
+    return match.group(0).casefold().split("'")[0] if match else ""
+
+
+def _strip_fillers(clause: str) -> str:
+    words = clause.split()
+    while words and _word(words[0]) in _FILLER_WORD:
+        words.pop(0)
+    return " ".join(words)
+
+
+def _sentences(text: str) -> list[str]:
+    return [part.strip() for part in re.findall(r".+?(?:[.?!]+(?:\s|$)|$)", text) if part.strip()]
+
+
+def _question_clause(sentence: str) -> str | None:
+    """The question inside one sentence, or None when the sentence is not a question."""
+    clauses = [_strip_fillers(part) for part in re.split(r"\s*,\s*", sentence)]
+    clauses = [clause for clause in clauses if clause]
+    strong = [i for i, clause in enumerate(clauses) if _word(clause) in _STRONG_WORD]
+    if strong:
+        clause = " ".join(clauses[strong[-1]:])
+        pairs = list(_STRONG_PAIR.finditer(clause))
+        if pairs:
+            clause = clause[pairs[-1].start():]
+        return _capitalize(clause)
+    auxiliary = [i for i, clause in enumerate(clauses) if _word(clause) in _AUX_WORD]
+    if auxiliary:
+        return _capitalize(" ".join(clauses[auxiliary[0]:]))
+    if sentence.rstrip().endswith("?") and re.search(
+            r"\b(?:what|why|how|who|when|where|which)\b", sentence, re.IGNORECASE):
+        return _capitalize(_strip_fillers(sentence))
+    return None
+
+
+def _capitalize(text: str) -> str:
+    text = " ".join(text.split())
+    return text[:1].upper() + text[1:] if text else text
+
+
+def _tag_only(sentence: str) -> bool:
+    """A statement with only a trailing 'right?' is not a question."""
+    words = re.findall(r"[A-Za-z']+", sentence)
+    if not words or words[-1].casefold() not in _TAG_WORD:
+        return False
+    body = re.sub(r",?\s*(?:right|correct|yeah|yes|no|okay|ok)\s*\?\s*$", "", sentence,
+                  flags=re.IGNORECASE).strip()
+    return _question_clause(body) is None
+
+
+def off_list_question(text: str) -> str | None:
+    """The question inside an interviewer's turn, or None.
+
+    A statement, a framing remark, a cut half sentence, and a statement that only adds
+    'right?' record nothing. A lead-in before the question is left off the recorded text.
+    The transcript line itself is not changed."""
+    cleaned = " ".join(str(text).split())
+    if not cleaned:
+        return None
+    kept = []
+    for sentence in _sentences(cleaned):
+        if "..." in sentence or "…" in sentence or not sentence.endswith("?"):
+            continue
+        if _tag_only(sentence):
+            continue
+        question = _question_clause(sentence)
+        if question and len(question.split()) >= OFF_LIST_MIN_WORDS:
+            kept.append(question)
+    return " ".join(kept) if kept else None
+
+
 def apply_review(line: dict, check) -> None:
     if line["speaker"] == "You":
         if check is None:
@@ -677,10 +761,12 @@ def apply_review(line: dict, check) -> None:
             mark_asked(check.match, line)
         elif check.match == "unclear":
             line["asked_unclear"] = True
-        elif (check.match is None and len(line["text"].split()) >= OFF_LIST_MIN_WORDS
-              and (check.substantive or 0) >= limits["substantive"]
-              and not any(similar(line["text"], i.text) for i in session.items())):
-            item = add_followup(line["text"], None, "live", asked_live=True, actor="jev")
+        elif (check.match is None and (check.substantive or 0) >= limits["substantive"]):
+            question = off_list_question(line["text"])
+            if not question or any(similar(question, i.text) or similar(line["text"], i.text)
+                                   for i in session.items()):
+                return
+            item = add_followup(question, None, "live", asked_live=True, actor="jev")
             line["off_list"] = item.key
             mark_asked(item.key, line)
     else:

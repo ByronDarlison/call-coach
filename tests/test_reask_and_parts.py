@@ -58,7 +58,7 @@ class Reasks(FakeJev):
         super().__init__(interviewer=LineCheck(is_question=0.97, match=None, substantive=0.97))
         self.scores = scores
 
-    async def restates(self, text, context, items):
+    async def restates(self, text, context, items, terms=None):
         return {i.key: self.scores[i.key] for i in items if i.key in self.scores}
 
 
@@ -469,7 +469,7 @@ class Recorder(FakeJev):
         super().__init__()
         self.drop, self.answer, self.sent = drop, answer, []
 
-    async def score(self, lines, items, with_fit=True, purpose="answers", only=None):
+    async def score(self, lines, items, with_fit=True, purpose="answers", only=None, terms=None):
         from callcoach.jev import score_names, scores_from_names
         names = {n for i in items for n in score_names(i, with_fit)}
         names = names if only is None else names & only

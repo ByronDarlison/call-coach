@@ -297,7 +297,7 @@ class FakeJev:
     async def restates(self, *args, **kwargs):
         return {}
 
-    def matching_groups(self, text, context, items, parents):
+    def matching_groups(self, text, context, items, parents, terms=None):
         return [items[i:i + 55] for i in range(0, len(items), 55)]
 
     async def score(self, *args, **kwargs):
