@@ -69,7 +69,7 @@ CUT_WAIT = 14.0  # a turn cut at 12 seconds waits this long for the rest of it
 MAX_TURN_CHARS = 1500  # a longer monologue is reviewed in parts, so flags are not held back for minutes
 TICK = 0.25
 CONTEXT_TURNS, CONTEXT_SECONDS = 6, 90
-OFF_LIST_MIN_WORDS = 6
+OFF_LIST_MIN_WORDS = 3  # a recorded off-list question, after the lead-in is trimmed
 FOLLOW_UP_COOLDOWN = 20.0  # seconds between follow-up flags, unless a later answer is clearly stronger
 WRAP_NOTICE_EVERY = 60.0
 CHECKPOINT_EVERY = 5.0
@@ -136,6 +136,11 @@ class Session:
         self.preparation: dict | None = None  # None means Start must wait for the owner's confirmation
         self.action_context = closeout.new_context()
         self.closeout_problem: str | None = None
+        self.planned_minutes: int | None = None  # from the questions file; nothing about time shows without it
+        self.terms: list[str] = []  # names and terms from ## Terms, for Whisper and Jev, never scored
+        self.closing_nudged = False
+        self.shown_minute: int | None = None
+        self.screen_notified: set[str] = set()  # listed questions already named in a screen-share notice
 
     @property
     def running(self) -> bool:
@@ -293,6 +298,7 @@ class Session:
             "current": self.current_view(),
             "notices": self.notices,
             "questions": [dict(self.item_view(q, review_lines, plan_dates), number=q.number, section=q.section,
+                               parts=list(q.parts), notes=list(q.notes),
                                followups=[self.item_view(f, review_lines, plan_dates) for f in q.followups]) for q in self.questions],
             "loose_followups": [self.item_view(f, review_lines, plan_dates) for f in self.loose],
             "usage": jev.usage() if jev else self.usage,
@@ -300,6 +306,7 @@ class Session:
             "recording_audio": os.environ.get("CALL_COACH_DEBUG_AUDIO"),
             "audio_source": load_settings().get("app"),
             "partial": self.partial,
+            "clock": clock_view(),
         }
         if with_review:
             snap["date_reviews"] = date_reviews(review_lines, self.started.year) if self.started else []
@@ -479,10 +486,41 @@ async def commit_segment(seg: Segment) -> None:
             line["failed"] = True
         session.lines.append(line)
     session.touch(line)
+    if seg.speaker == "Them" and not seg.failed:
+        maybe_screen_share_notice(line["text"])
     if session.call_id and session.started:
         closeout.observe(session.action_context, line, session.call_id, session.started.date())
     schedule_review(line)
     await session.bump()
+
+
+_SCREEN_SHARE = re.compile(
+    r"\b(?:sharing|share|shared)\b(?:\s+\w+){0,6}\s+(?:screens?|documents?)\b|\bscreens?[\s-]?shar(?:e|ing|ed)\b",
+    re.IGNORECASE)
+
+
+def maybe_screen_share_notice(text: str) -> bool:
+    """When the other person says they are sharing a screen, ask Byron to tick the open question by hand.
+
+    The match is local. It never calls Jev, never ticks, and never stops the call. One notice per question."""
+    if not _SCREEN_SHARE.search(text or ""):
+        return False
+    item = None
+    for event in session.asked:
+        if not event.is_main:
+            continue
+        try:
+            found = session.find(event.key)
+        except RuntimeError:
+            continue
+        if isinstance(found, Question) and found.status == "open":
+            item = found
+    if item is None or item.key in session.screen_notified:
+        return False
+    session.screen_notified.add(item.key)
+    first = item.parts[0] if item.parts else item.text
+    session.notice(f"They are sharing their screen. If it answered question {item.number} ({first}), tick it by hand.")
+    return True
 
 
 def joinable_line(seg: Segment) -> dict | None:
@@ -573,8 +611,8 @@ async def classify_interviewer(line: dict):
     the first request; the match from the first group that settles it."""
     context, parents = context_before(line), session.parent_texts()
     first, outcomes = None, []
-    for group in jev.matching_groups(line["text"], context, match_candidates(), parents) or [[]]:
-        check = await jev.check_interviewer_turn(line["text"], context, group, parents)
+    for group in jev.matching_groups(line["text"], context, match_candidates(), parents, session.terms) or [[]]:
+        check = await jev.check_interviewer_turn(line["text"], context, group, parents, session.terms)
         if check is None:
             if first is not None:
                 first.match = "unknown"  # part of the list was not searched: never treat it as off-list
@@ -582,7 +620,7 @@ async def classify_interviewer(line: dict):
         first = first or check
         if check.match == "unclear" and check.candidates:
             key, prob = await jev.which_of(line["text"], context, [session.find(k) for k in check.candidates],
-                                           parents)
+                                           parents, session.terms)
             if key and prob >= limits["retry_match"]:
                 first.match, first.match_score = key, prob
                 line["matched_on_retry"] = True
@@ -612,7 +650,7 @@ async def find_reask(line: dict, context: list[dict]) -> tuple[str, float] | Non
     current = session.current_number
     listed = sorted((q for q in session.questions if q.status != "skipped"),
                     key=lambda q: (q.number != current, abs(q.number - current), q.number))[:REASK_CANDIDATES]
-    scores = await jev.restates(line["text"], context, listed)
+    scores = await jev.restates(line["text"], context, listed, session.terms)
     passing = [(p, q.key) for q in listed if (p := scores.get(q.key)) is not None
                and p >= limits["reask_current" if q.number == current else "reask"]]
     if not passing:
@@ -630,7 +668,7 @@ async def review_line(line: dict) -> None:
         return
     sent = line["text"]
     check = await (classify_interviewer(line) if line["speaker"] == "You" else
-                   jev.check_answer_turn(previous_question(line), sent))
+                   jev.check_answer_turn(previous_question(line), sent, session.terms))
     if line["text"] != sent:
         return
     apply_review(line, check)
@@ -641,6 +679,90 @@ async def review_line(line: dict) -> None:
 def previous_question(line: dict) -> str | None:
     return next((l["text"] for l in reversed(session.lines[: line["id"]])
                  if l["speaker"] == "You" and l.get("is_question")), None)
+
+
+_STRONG_WORD = {"what", "why", "how", "who", "whom", "whose", "when", "where", "which"}
+_AUX_WORD = {"is", "are", "was", "were", "do", "does", "did", "can", "could", "would", "will", "should",
+             "shall", "have", "has", "had", "may", "might"}
+_FILLER_WORD = {"so", "and", "but", "well", "okay", "ok", "yeah", "yes", "no", "um", "uh", "sure", "oh",
+                "hey", "now", "then", "just", "right", "meaning"}
+_TAG_WORD = {"right", "correct", "yeah", "yes", "no", "okay", "ok"}
+_STRONG_PAIR = re.compile(
+    r"\b(what|why|how|who|whom|whose|when|where|which)\s+"
+    r"(?:is|are|was|were|do|does|did|would|will|can|could|should|has|have|had|about)\b",
+    re.IGNORECASE)
+
+
+def _word(text: str) -> str:
+    match = re.match(r"[A-Za-z']+", text)
+    return match.group(0).casefold().split("'")[0] if match else ""
+
+
+def _strip_fillers(clause: str) -> str:
+    words = clause.split()
+    while words and _word(words[0]) in _FILLER_WORD:
+        words.pop(0)
+    return " ".join(words)
+
+
+def _sentences(text: str) -> list[str]:
+    return [part.strip() for part in re.findall(r".+?(?:[.?!]+(?:\s|$)|$)", text) if part.strip()]
+
+
+def _question_clause(sentence: str) -> str | None:
+    """The question inside one sentence, or None when the sentence is not a question."""
+    clauses = [_strip_fillers(part) for part in re.split(r"\s*,\s*", sentence)]
+    clauses = [clause for clause in clauses if clause]
+    strong = [i for i, clause in enumerate(clauses) if _word(clause) in _STRONG_WORD]
+    if strong:
+        clause = " ".join(clauses[strong[-1]:])
+        pairs = list(_STRONG_PAIR.finditer(clause))
+        if pairs:
+            clause = clause[pairs[-1].start():]
+        return _capitalize(clause)
+    auxiliary = [i for i, clause in enumerate(clauses) if _word(clause) in _AUX_WORD]
+    if auxiliary:
+        return _capitalize(" ".join(clauses[auxiliary[0]:]))
+    if sentence.rstrip().endswith("?") and re.search(
+            r"\b(?:what|why|how|who|when|where|which)\b", sentence, re.IGNORECASE):
+        return _capitalize(_strip_fillers(sentence))
+    return None
+
+
+def _capitalize(text: str) -> str:
+    text = " ".join(text.split())
+    return text[:1].upper() + text[1:] if text else text
+
+
+def _tag_only(sentence: str) -> bool:
+    """A statement with only a trailing 'right?' is not a question."""
+    words = re.findall(r"[A-Za-z']+", sentence)
+    if not words or words[-1].casefold() not in _TAG_WORD:
+        return False
+    body = re.sub(r",?\s*(?:right|correct|yeah|yes|no|okay|ok)\s*\?\s*$", "", sentence,
+                  flags=re.IGNORECASE).strip()
+    return _question_clause(body) is None
+
+
+def off_list_question(text: str) -> str | None:
+    """The question inside an interviewer's turn, or None.
+
+    A statement, a framing remark, a cut half sentence, and a statement that only adds
+    'right?' record nothing. A lead-in before the question is left off the recorded text.
+    The transcript line itself is not changed."""
+    cleaned = " ".join(str(text).split())
+    if not cleaned:
+        return None
+    kept = []
+    for sentence in _sentences(cleaned):
+        if "..." in sentence or "…" in sentence or not sentence.endswith("?"):
+            continue
+        if _tag_only(sentence):
+            continue
+        question = _question_clause(sentence)
+        if question and len(question.split()) >= OFF_LIST_MIN_WORDS:
+            kept.append(question)
+    return " ".join(kept) if kept else None
 
 
 def apply_review(line: dict, check) -> None:
@@ -672,10 +794,12 @@ def apply_review(line: dict, check) -> None:
             mark_asked(check.match, line)
         elif check.match == "unclear":
             line["asked_unclear"] = True
-        elif (check.match is None and len(line["text"].split()) >= OFF_LIST_MIN_WORDS
-              and (check.substantive or 0) >= limits["substantive"]
-              and not any(similar(line["text"], i.text) for i in session.items())):
-            item = add_followup(line["text"], None, "live", asked_live=True, actor="jev")
+        elif (check.match is None and (check.substantive or 0) >= limits["substantive"]):
+            question = off_list_question(line["text"])
+            if not question or any(similar(question, i.text) or similar(line["text"], i.text)
+                                   for i in session.items()):
+                return
+            item = add_followup(question, None, "live", asked_live=True, actor="jev")
             line["off_list"] = item.key
             mark_asked(item.key, line)
     else:
@@ -781,7 +905,7 @@ async def fetch(rev: str, lines: list[dict], items: list[Item], with_fit: bool, 
     if now is not None:
         cache.setdefault("tried", {})[rev] = now
     generation = scoring_generation
-    scores = await jev.score(lines, items, with_fit=with_fit, purpose=purpose, only=want)
+    scores = await jev.score(lines, items, with_fit=with_fit, purpose=purpose, only=want, terms=session.terms)
     if scoring_generation != generation:
         return False  # the cache was cleared meanwhile: these answers rest on what was forgotten
     got = cache.setdefault("answers", {}).setdefault(rev, {})  # looked up now, never held across the wait
@@ -1005,11 +1129,71 @@ async def jev_loop() -> None:
         jev_health()
 
 
+def clock_view() -> dict | None:
+    """Elapsed and remaining time, in whole minutes, while a planned call is running.
+    Nothing when the call is not running or the file has no planned length."""
+    if not session.running or not session.planned_minutes:
+        return None
+    elapsed = int(audio_now() // 60)
+    left = session.planned_minutes - elapsed
+    if left >= 0:
+        text = f"{elapsed} min in · {left} min left"
+    else:
+        text = f"{elapsed} min in · {-left} min over"
+    return {"text": text, "warn": left <= 10}
+
+
+def closing_questions() -> list[Question] | None:
+    """Open questions in the last section that holds questions.
+    None when the file has no sections, so the nudge names no questions.
+    A section with no questions, including Terms, never becomes the last section."""
+    if not session.questions or all(q.section is None for q in session.questions):
+        return None
+    section = next(q.section for q in reversed(session.questions) if q.section)
+    return [q for q in session.questions if q.section == section and q.status == "open"]
+
+
+def closing_nudge_text() -> str:
+    base = "About 10 minutes left: move to Closing"
+    open_qs = closing_questions()
+    if not open_qs:
+        return base
+    names = " ".join(
+        f"{q.number}. {(q.parts[0] if q.parts else q.text).strip()}" for q in open_qs)
+    return f"{base}. Still open: {names}"
+
+
+def maybe_closing_nudge() -> bool:
+    """One suggestion the first time 10 minutes or less remain. Never stops the call."""
+    if not session.running or not session.planned_minutes or session.closing_nudged:
+        return False
+    if session.planned_minutes * 60 - audio_now() > 10 * 60:
+        return False
+    session.closing_nudged = True
+    session.notice(closing_nudge_text())
+    return True
+
+
+def note_clock_minute() -> bool:
+    """True when the displayed minute changed, so a quiet call still refreshes the time."""
+    if not session.running or not session.planned_minutes:
+        return False
+    minute = int(audio_now() // 60)
+    if minute == session.shown_minute:
+        return False
+    session.shown_minute = minute
+    return True
+
+
 async def release_loop() -> None:
     while session.running:
         await asyncio.sleep(TICK)
         if session.held:
             await release_held()
+        minute_changed = note_clock_minute()
+        nudged = maybe_closing_nudge()
+        if minute_changed or nudged:
+            await session.bump()
 
 
 def chunks(lines: list[dict], limit: int = 11000) -> list[list[dict]]:
@@ -1069,7 +1253,8 @@ async def final_scores(timeout: float | None = None) -> str | None:
     async def run(part: list[dict], items: list[Item], own_stretch: bool) -> None:
         nonlocal unanswered
         async with gate:
-            scores = await jev.score(part, items, with_fit=False, purpose="final", any_ask=True)
+            scores = await jev.score(part, items, with_fit=False, purpose="final", any_ask=True,
+                                     terms=session.terms)
         if any(v[0] is None for v in scores.values()):
             unanswered += 1  # a failed request (or part of one): what did come back still counts
         # Never combine a high answer from one chunk with scope validation from another.
@@ -1147,6 +1332,8 @@ def load_questions(path: Path, text: str | None = None) -> None:
         raise RuntimeError(f"Could not load {path.name}: {exc}")
     reset_call()
     session.questions_path, session.title, session.questions = path, parsed.title, parsed.questions
+    session.planned_minutes = parsed.planned_minutes
+    session.terms = list(parsed.terms)
     session.client_hint = closeout.suggested_client(path, text)
     sections = len({q.section for q in parsed.questions if q.section})
     session.say(f"Loaded {len(parsed.questions)} questions" + (f" in {sections} sections" if sections else "")
@@ -1160,6 +1347,8 @@ def reset_call() -> None:
     session.call_id, session.started, session.usage, session.names = None, None, None, {}
     session.replay_clock, session.held, session.base_status = 0.0, [], ""
     session.loose_issued, session.updates = 0, []
+    session.closing_nudged, session.shown_minute = False, None
+    session.screen_notified = set()
     session.state, session.reviewing_saved = "idle", False
     session.preparation, session.client_hint = None, None
     session.action_context = closeout.new_context()
@@ -1263,7 +1452,8 @@ async def start_session(*, require_client_choice: bool = False, expected_client:
                 on_segment=lambda seg: on_segment(seg, call_id),
                 on_health=lambda c, s, m: on_health(c, s, m, call_id),
                 whisper_port=int(os.environ["CALL_COACH_WHISPER_PORT"]) if os.environ.get("CALL_COACH_WHISPER_PORT") else None,
-                mic_id=mic_id, app_id=app_id, use_mic=not os.environ.get("CALL_COACH_NO_MIC"))
+                mic_id=mic_id, app_id=app_id, use_mic=not os.environ.get("CALL_COACH_NO_MIC"),
+                prompt=", ".join(session.terms) if session.terms else None)
             await pipeline.start()
         except BaseException as exc:
             session.state = "failed"

@@ -40,7 +40,7 @@ class Scripted:
         self.app, self.answer, self.during, self.gate, self.sent = app, answer, during, None, []
         self.health = Health()
 
-    async def score(self, lines, items, with_fit=True, purpose="answers", only=None):
+    async def score(self, lines, items, with_fit=True, purpose="answers", only=None, terms=None):
         from callcoach.jev import score_names, scores_from_names
         names = sorted({n for i in items for n in score_names(i, with_fit)} & (only or {
             n for i in items for n in score_names(i, with_fit)}))

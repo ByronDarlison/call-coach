@@ -49,7 +49,7 @@ class Scripted(FakeJev):
         self.answer, self.sent, self.gate, self.during = answer, [], None, None
         self.needs_line = None  # when set, a request whose lines leave out this id gets 0.1 for every answer
 
-    async def score(self, lines, items, with_fit=True, purpose="answers", only=None):
+    async def score(self, lines, items, with_fit=True, purpose="answers", only=None, terms=None):
         names = {n for i in items for n in score_names(i, with_fit)}
         names = sorted(names if only is None else names & only)
         self.sent.append((purpose, names))
