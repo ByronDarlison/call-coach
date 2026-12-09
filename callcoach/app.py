@@ -74,6 +74,7 @@ FOLLOW_UP_COOLDOWN = 20.0  # seconds between follow-up flags, unless a later ans
 WRAP_NOTICE_EVERY = 60.0
 CHECKPOINT_EVERY = 5.0
 MAX_FOLLOWUP_CHARS, MAX_FOLLOWUP_WORDS = 200, 30
+REVIEW_SHARE = 1 / 3  # of FINAL_SECONDS, for re-checking automatic ticks before the end-of-call pass
 FINAL_SECONDS = 240.0  # the Stop pass: a two-hour call needs well under a minute, but Jev can be slow
 FINAL_CONCURRENCY = 4  # Stop-pass requests in flight at once
 LIVE = ("starting", "listening")
@@ -1033,6 +1034,9 @@ async def final_scores(timeout: float | None = None) -> str | None:
     Whatever came back is applied even when the pass is cut short by the timeout or by failed requests.
     Returns None when every check got an answer, else a sentence for the call's problems."""
     started = time.monotonic()
+    # The contradiction check gets at most a third of the time, and the end-of-call pass always runs after
+    # it: on a two-hour call the check alone used the whole limit and the pass never ran (call-coach#14).
+    review_problem = None
     try:
         async def drain_reviews():
             cache.pop("answer_review_failed", None)
@@ -1041,11 +1045,11 @@ async def final_scores(timeout: float | None = None) -> str | None:
                 changed = await reconsider_answers(max_items=None)
                 if not changed and before == cache.get("answer_reviews", {}):
                     break
-        await asyncio.wait_for(drain_reviews(), timeout=timeout)
+        await asyncio.wait_for(drain_reviews(), timeout=None if timeout is None else timeout * REVIEW_SHARE)
         if cache.get("answer_review_failed") or cache.get("answer_review_blocked"):
-            return "The last contradiction check at Stop was incomplete; review automatic ticks by hand."
+            review_problem = "The last contradiction check at Stop was incomplete; review automatic ticks by hand."
     except asyncio.TimeoutError:
-        return "The last contradiction check at Stop was incomplete; review automatic ticks by hand."
+        review_problem = "The last contradiction check at Stop was incomplete; review automatic ticks by hand."
     if timeout is not None:
         timeout = max(0.0, timeout - (time.monotonic() - started))
     session.refresh_stretches()
@@ -1101,9 +1105,10 @@ async def final_scores(timeout: float | None = None) -> str | None:
     if unanswered:
         problems.append(f"Jev gave no answer to {unanswered} of {len(jobs)} checks")
     if problems:
-        return ("The last Jev check at Stop was incomplete (" + "; ".join(problems) + "): some answered "
-                "questions may still be open, so check them by hand.")
-    return None
+        final_problem = ("The last Jev check at Stop was incomplete (" + "; ".join(problems) + "): some answered "
+                         "questions may still be open, so check them by hand.")
+        return final_problem if review_problem is None else review_problem + " " + final_problem
+    return review_problem
 
 
 # ---------- loading questions ----------
