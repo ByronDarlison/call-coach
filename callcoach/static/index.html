@@ -108,6 +108,26 @@
     background: var(--accent-soft); border-radius: 4px; }
   #asknext .notes li { font-size: 14px; line-height: 1.45; font-style: italic; color: var(--ink); margin: 2px 0; }
   #asknext .actions { margin-top: 8px; display: flex; gap: 8px; }
+  #asknext.show:has(+ #focus-strip:not([hidden])) { margin-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+  #focus-strip { margin: 0 16px 8px; display: flex; align-items: stretch; background: var(--panel);
+    border: 1px solid var(--line); border-top: 0; border-left: 6px solid var(--line);
+    border-radius: 0 0 10px 10px; min-height: 40px; font-size: 14px; }
+  #focus-strip .rem { flex: 1 1 auto; display: flex; align-items: center; gap: 10px; padding: 7px 14px; min-width: 0; }
+  #focus-strip .k { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--muted); white-space: nowrap; }
+  #focus-strip ul { list-style: none; margin: 0; padding: 0; }
+  #focus-strip li { display: inline; }
+  #focus-strip li + li::before { content: "\00B7"; color: var(--muted); margin: 0 8px; }
+  #focus-strip .src { font-size: 12px; color: var(--muted); white-space: nowrap; margin-left: auto; padding-left: 8px; }
+  #focus-strip.unavailable .rem { color: var(--muted); }
+  #focus-strip .skel { display: inline-block; height: 12px; width: 90px; border-radius: 6px; background: var(--line); }
+  #focus-box { margin: 12px 16px 0; padding: 16px 18px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; }
+  #focus-box h2 { font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--ink); margin: 0 0 10px; }
+  #focus-box ol { list-style: decimal; margin: 0; padding-left: 22px; font-size: 16px; }
+  #focus-box li { margin: 4px 0; }
+  #focus-box .note, #focus-box .status { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+  #focus-box .status { margin-top: 0; font-size: 16px; color: var(--ink); }
   #toasts { position: fixed; bottom: 20px; right: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 10; }
   .toast { background: #1f2933; color: #fff; padding: 10px 14px; border-radius: 8px; font-size: 14px;
            box-shadow: 0 6px 18px rgba(0,0,0,.25); animation: toast 6s forwards; }
@@ -167,6 +187,12 @@
     header select { min-width: 0; width: 100%; text-overflow: ellipsis; }
     #recording, #meta { grid-column: 1 / -1; margin: 0; text-align: left; }
     #call-participant { width: 6.5rem; }
+    #focus-strip { margin: 0 10px 8px; }
+    #focus-strip .rem { flex-wrap: wrap; align-items: flex-start; }
+    #focus-strip li { display: block; }
+    #focus-strip li + li::before { content: none; }
+    #focus-strip .src { margin-left: 0; padding-left: 0; flex-basis: 100%; }
+    #focus-box { margin: 10px 10px 0; }
     main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
     main > section { overflow: visible; }
     #actions-area, #carry-actions { max-height: none; }
@@ -199,6 +225,12 @@
     <button id="last-review" class="small">Review latest saved call</button>
   </div>
 </aside>
+<div id="focus-box" role="region" aria-label="Focus for this call" hidden>
+  <h2>Focus for this call</h2>
+  <p id="focus-box-status" class="status" hidden></p>
+  <ol id="focus-box-items"></ol>
+  <p id="focus-box-note" class="note"></p>
+</div>
 <div id="onnow" hidden><div class="meta" id="onnow-label"></div><div class="first" id="onnow-first"></div>
   <ul class="then" id="onnow-then"></ul><ul class="notes" id="onnow-notes" aria-label="Your notes"></ul></div>
 <div id="asknext" aria-live="polite"><div class="meta"><span class="label">Ask next</span><span id="asknext-kind"></span><span class="by" id="asknext-by"></span></div>
@@ -207,6 +239,9 @@
   <ul class="notes" id="asknext-notes" aria-label="Your notes"></ul><div class="parent" id="asknext-parent"></div>
   <div class="actions"><button class="small" id="asknext-skip">Skip this question</button>
     <button class="small" id="asknext-order" hidden>Back to list order</button></div></div>
+<div id="focus-strip" class="strip" role="region" aria-label="Focus for this call" hidden>
+  <div class="rem"><span class="k">Focus</span><ul id="focus-items"></ul><span id="focus-msg"></span><span id="focus-src" class="src"></span></div>
+</div>
 <div id="toasts" aria-live="polite"></div>
 <main>
   <section id="question-pane" aria-label="Questions">
@@ -546,12 +581,81 @@ function renderHeader(s) {
   $("recording").textContent = s.recording_audio ? `● Recording audio to ${s.recording_audio}` : "";
 }
 
+function focusLabel(focus) {
+  const base = focus.source === "questions" ? "from this call's questions file" : "from your coaching patterns";
+  return focus.no_client ? base + ", no client" : base;
+}
+
+function focusMessage(focus) {
+  if (focus.state === "missing") return "Reminders unavailable: your coaching patterns file was not found. The call works without them.";
+  if (focus.state === "denied") return "Reminders unavailable: Call Coach is not allowed to read your private coaching folder. Run call-coach doctor for the fix.";
+  if (focus.state === "malformed") return "Reminders unavailable: \"Focus for the next call\" could not be read. The call works without them.";
+  return "";
+}
+
+function paintStrip(focus) {
+  const strip = $("focus-strip"), list = $("focus-items"), msg = $("focus-msg"), src = $("focus-src");
+  const ok = focus.state === "ok" && focus.items.length;
+  strip.classList.toggle("unavailable", focus.state === "missing" || focus.state === "denied" || focus.state === "malformed");
+  list.hidden = !ok;
+  src.hidden = !ok;
+  if (ok) {
+    list.replaceChildren(...focus.items.map((text) => el("li", "", text)));
+    src.textContent = focusLabel(focus);
+    msg.textContent = "";
+    return;
+  }
+  list.replaceChildren();
+  src.textContent = "";
+  if (focus.state === "loading") {
+    msg.className = "";
+    msg.textContent = "";
+    msg.append(el("span", "muted", "Reading your reminders"), document.createTextNode(" "), el("span", "skel"), document.createTextNode(" "), el("span", "skel"));
+    return;
+  }
+  msg.className = focus.state === "empty" ? "muted" : "";
+  msg.textContent = focus.state === "empty" ? "No reminders for this call." : focusMessage(focus);
+}
+
+function paintBox(focus) {
+  const list = $("focus-box-items"), status = $("focus-box-status"), note = $("focus-box-note");
+  const ok = focus.state === "ok" && focus.items.length;
+  list.hidden = !ok;
+  status.hidden = ok;
+  if (ok) {
+    list.replaceChildren(...focus.items.map((text) => el("li", "", text)));
+    status.textContent = "";
+    note.textContent = focus.source === "questions"
+      ? "From this call's questions file. These stay in view under Ask next for the whole call."
+      : "From \"Focus for the next call\" in your coaching patterns. To change it for this call only, add a reminder line to the questions file. These stay in view under Ask next for the whole call.";
+    if (focus.no_client) note.textContent = note.textContent.replace(".", ", no client.");
+  } else {
+    list.replaceChildren();
+    if (focus.state === "loading") status.textContent = "Reading your reminders";
+    else if (focus.state === "empty") status.textContent = "No reminders yet.";
+    else status.textContent = focusMessage(focus);
+    note.textContent = focus.state === "empty"
+      ? "Add a \"Focus for the next call\" section to your coaching patterns, or a reminder line to this questions file."
+      : "";
+  }
+  note.hidden = !note.textContent;
+}
+
+function renderFocus(s) {
+  const focus = s.focus || {state: "loading", items: [], source: "patterns", no_client: false};
+  const live = s.state === "listening" || s.state === "starting" || s.state === "stopping";
+  $("focus-strip").hidden = !live;
+  $("focus-box").hidden = live;
+  paintStrip(focus);
+  paintBox(focus);
+}
+
 let stopHint = false;
 function render(s) {
   if (s.reset || !state) state = s; else state = Object.assign(state, s);
   if (s.lines && s.lines.some((l) => l.wrap_up_candidate)) stopHint = true;
   if (s.reset) stopHint = false;
-  renderHeader(state); renderOnNow(state); renderAskNext(state); renderNotices(state); renderQuestions(state); renderDateReviews(state); renderTranscript(s);
+  renderHeader(state); renderOnNow(state); renderAskNext(state); renderFocus(state); renderNotices(state); renderQuestions(state); renderDateReviews(state); renderTranscript(s);
   if (window.renderCallActions) window.renderCallActions(state);
 }
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
@@ -22,6 +23,14 @@ LENGTH_LINE = re.compile(
     r"^(?:planned\s+)?length:\s*(\d+)\s*(?:minutes?|mins?|min)?\s*$",
     re.IGNORECASE,
 )
+REMINDER_LINE = re.compile(r"^reminder:\s*(.*?)\s*$", re.IGNORECASE)
+MAX_REMINDERS = 3
+MAX_REMINDER_CHARS = 160
+
+
+def plain(text: str) -> str:
+    """Reminder text with control characters removed and surrounding space trimmed."""
+    return "".join(ch for ch in text if unicodedata.category(ch) not in {"Cc", "Cf"}).strip()
 
 
 @dataclass
@@ -148,6 +157,7 @@ class Questions:
     questions: list[Question]
     planned_minutes: int | None = None  # optional Length line: the call's planned length, never a question
     terms: list[str] = field(default_factory=list)  # ## Terms: names and terms, never questions
+    reminders: list[str] = field(default_factory=list)  # Reminder lines before the first question, never questions
 
 
 def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questions:
@@ -158,12 +168,16 @@ def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questio
     shown above it, for example what to say first. Any other ``` code block is ignored.
     A `Length: 60 minutes` line before the first question sets the planned length. It is not a question,
     a section, or an opening line. Without it, planned_minutes stays empty.
+    A `Reminder:` line in that same zone sets a reminder for this call. Up to three. They are not
+    questions and not opening lines. A fourth line, an empty line, or a line over 160 characters is an
+    error that does not include the line's text. A `Reminder:` line after a question is left as it is.
     A `## Terms` section lists names and terms. Its lines are never questions, never a section in the
     list, and never scored."""
     questions: list[Question] = []
     title, section, in_fence, fence_owner, intro = None, None, False, None, []
     planned: int | None = None
     terms: list[str] = []
+    reminders: list[str] = []
     in_terms = False
     for line in markdown.splitlines():
         fence = FENCE.match(line)
@@ -224,6 +238,17 @@ def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questio
                 planned = minutes
                 intro = []
                 continue
+            reminder = REMINDER_LINE.match(line.strip())
+            if reminder:
+                text = plain(reminder.group(1))
+                if not text:
+                    raise ValueError("A reminder line is empty.")
+                if len(text) > MAX_REMINDER_CHARS:
+                    raise ValueError(f"A reminder is longer than {MAX_REMINDER_CHARS} characters.")
+                reminders.append(text)
+                if len(reminders) > MAX_REMINDERS:
+                    raise ValueError(f"More than {MAX_REMINDERS} reminders.")
+                continue
         item = LIST_ITEM.match(line)
         if item and not item.group(1):
             text = item.group(2)
@@ -249,7 +274,8 @@ def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questio
         raise ValueError("No questions found: write each question as a list item (- or 1.).")
     if len(questions) > MAX_QUESTIONS:
         raise ValueError(f"More than {MAX_QUESTIONS} questions.")
-    return Questions(title=title or fallback_title, questions=questions, planned_minutes=planned, terms=terms)
+    return Questions(title=title or fallback_title, questions=questions, planned_minutes=planned,
+                     terms=terms, reminders=reminders)
 
 
 def _mark(item: Item) -> str:

@@ -39,7 +39,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from . import closeout, security, store
+from . import closeout, focus, security, store
 from .audio import Pipeline, Segment
 from .review import DATE, answer_review, date_reviews, date_value, plan_review, plan_review_dates
 from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
@@ -138,6 +138,10 @@ class Session:
         self.closeout_problem: str | None = None
         self.planned_minutes: int | None = None  # from the questions file; nothing about time shows without it
         self.terms: list[str] = []  # names and terms from ## Terms, for Whisper and Jev, never scored
+        self.reminders: list[str] = []  # questions-file override; absent from snapshots and saved calls
+        self.focus: dict | None = None  # owner page only, attached in events()
+        self.focus_frozen = False
+        self.focus_no_client = False
         self.closing_nudged = False
         self.shown_minute: int | None = None
         self.screen_notified: set[str] = set()  # listed questions already named in a screen-share notice
@@ -1335,6 +1339,7 @@ def load_questions(path: Path, text: str | None = None) -> None:
     session.planned_minutes = parsed.planned_minutes
     session.terms = list(parsed.terms)
     session.client_hint = closeout.suggested_client(path, text)
+    publish_focus(freeze=False, reminders=list(parsed.reminders))
     sections = len({q.section for q in parsed.questions if q.section})
     session.say(f"Loaded {len(parsed.questions)} questions" + (f" in {sections} sections" if sections else "")
                 + ". Put on headphones, then press Start.")
@@ -1349,6 +1354,8 @@ def reset_call() -> None:
     session.loose_issued, session.updates = 0, []
     session.closing_nudged, session.shown_minute = False, None
     session.screen_notified = set()
+    session.reminders, session.focus = [], None
+    session.focus_frozen, session.focus_no_client = False, False
     session.state, session.reviewing_saved = "idle", False
     session.preparation, session.client_hint = None, None
     session.action_context = closeout.new_context()
@@ -1414,12 +1421,36 @@ def new_jev() -> None:
         session.health["jev"] = {"state": "off", "message": f"Jev is off ({exc}); tick questions by hand."}
 
 
+def publish_focus(*, freeze: bool, preparation: dict | None = None, reminders: list[str] | None = None) -> None:
+    """Resolve reminders for the owner page. Start freezes them so the call does not read the file again."""
+    if reminders is not None:
+        session.reminders = list(reminders)
+    chosen = session.preparation if preparation is None else preparation
+    no_client = bool(chosen) and chosen.get("client") == ""
+    session.focus = focus.resolve(session.reminders, no_client=no_client)
+    session.focus_no_client = no_client
+    session.focus_frozen = freeze
+
+
+def focus_event() -> dict:
+    """The owner browser's reminder payload. No file path, and no assistant tool receives it."""
+    if session.focus is None:
+        return {"state": "loading", "items": [], "source": "patterns", "no_client": False}
+    if session.focus_frozen:
+        no_client = session.focus_no_client
+    else:
+        no_client = bool(session.preparation) and session.preparation.get("client") == ""
+    return {"state": session.focus["state"], "items": list(session.focus["items"]),
+            "source": session.focus["source"], "no_client": no_client}
+
+
 def begin_call() -> None:
     preparation = session.preparation
     if session.state in ("saved", "failed"):
         load_questions(session.questions_path)  # a fresh call starts from a clean list
     session.action_context = preparation if preparation is not None else closeout.new_context()
     session.preparation, session.closeout_problem = None, None
+    publish_focus(freeze=True, preparation=preparation)
     session.started = datetime.now()
     session.call_id = store.new_call_id(session.started)
     session.state = "starting"
@@ -1783,6 +1814,7 @@ async def events(request: Request) -> Response:
                 snap = session.snapshot(with_transcript=False)
                 # /events is owner-browser only. Keep this out of the shared MCP snapshot.
                 snap["actions"] = browser_actions()
+                snap["focus"] = focus_event()
                 if session is not sent_call or session.call_id != sent_id:
                     snap["reset"], snap["lines"] = True, session.lines
                 else:
