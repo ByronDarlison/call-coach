@@ -269,7 +269,7 @@
 <div id="bar" class="statusline" role="status" aria-live="polite">Use headphones.</div>
 <div class="wrap" id="start-screen">
   <div id="start-setup-slot">
-    <details id="call-setup">
+    <details id="call-setup" open>
       <summary>Call setup</summary>
       <div class="setup-body">
         <h2>Set up the call</h2>
@@ -652,6 +652,7 @@ function placeSetup(live) {
   const slot = $(live ? "header-setup-slot" : "start-setup-slot");
   if (setup.parentElement !== slot) slot.appendChild(setup);
   if (live && !setupInHeader) setup.open = false;
+  if (!live) setup.open = true;
   setupInHeader = live;
 }
 

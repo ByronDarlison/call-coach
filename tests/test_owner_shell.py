@@ -48,3 +48,8 @@ class OwnerShellTests(unittest.TestCase):
         self.assertIn(".ptabs { display: flex;", narrow)
         self.assertIn("body.pane-transcript #question-pane", narrow)
         self.assertIn("body:not(.pane-transcript) #transcript-pane", narrow)
+
+    def test_setup_card_is_open_when_the_call_is_not_live(self):
+        self.assertIn('<details id="call-setup" open>', self.page)
+        place = self.page.split("function placeSetup(live)", 1)[1].split("function renderHeader", 1)[0]
+        self.assertIn("if (!live) setup.open = true;", place)
