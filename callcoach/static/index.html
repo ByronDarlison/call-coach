@@ -9,154 +9,190 @@
 <meta name="theme-color" content="#1f2933">
 <style>
   :root {
-    --bg: #f7f7f5; --panel: #ffffff; --ink: #1f2933; --muted: #6b7280; --line: #e5e7eb;
-    --accent: #326ab6; --accent-soft: #e7f1fb; --done: #2f855a; --warn: #9a3412; --warn-soft: #fff4e5;
+    --bg: #f7f7f5; --panel: #ffffff; --ink: #1f2933; --muted: #59616d; --line: #e2e4e8; --line2: #cfd3d9;
+    --blue: #326ab6; --blue-ink: #24518f; --blue-soft: #eaf1fa;
+    --accent: var(--blue); --accent-soft: var(--blue-soft);
+    --done: #2f7d4a; --met: #2f7d4a; --met-soft: #eaf6ee;
+    --warn: #9a3412; --warn-soft: #fff4e5;
     --error: #b91c1c; --error-soft: #fdecec;
   }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #111418; --panel: #1a1f25; --ink: #e5e7eb; --muted: #9ca3af; --line: #2d333b;
-            --accent: #7aa7e6; --accent-soft: #1d2a3a; --done: #68d391; --warn: #fdba74; --warn-soft: #2d2216;
-            --error: #fca5a5; --error-soft: #2d1616; }
-  }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
-         background: var(--bg); color: var(--ink); height: 100vh; display: flex; flex-direction: column; }
-  header { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line);
-           background: var(--panel); flex-wrap: wrap; }
-  header h1 { font-size: 17px; margin: 0 8px 0 0; }
-  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
-           border-radius: 6px; padding: 6px 14px; cursor: pointer; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.suggest { box-shadow: 0 0 0 3px #f59e0b; }
+  body { margin: 0; font: 15px/1.45 Arial, Helvetica, sans-serif; background: var(--bg); color: var(--ink);
+         min-height: 100vh; display: flex; flex-direction: column; }
+  body.live { height: 100vh; height: 100svh; overflow: hidden; }
+  :focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+  button, select, input { font: inherit; color: inherit; }
+  button { border: 1px solid var(--line2); background: var(--panel); border-radius: 6px; padding: 7px 14px;
+           cursor: pointer; min-height: 32px; }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 700; }
+  button.small { border-color: transparent; background: transparent; color: var(--blue-ink); padding: 4px 8px;
+                 min-height: 28px; font-size: 13px; }
+  button.small:hover { background: var(--blue-soft); }
+  button.stop { border: 1px solid #8a1c1c; color: #8a1c1c; font-weight: 700; min-width: 84px; background: var(--panel); }
+  button.stop.ready { background: var(--blue); border-color: var(--blue); color: #fff; }
   button:disabled { opacity: .45; cursor: default; }
-  button.small { padding: 1px 8px; font-size: 12px; color: var(--muted); }
-  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-  select { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
-           border-radius: 6px; padding: 5px 8px; max-width: 300px; }
-  #bar { display: none; padding: 8px 16px; font-size: 14px; border-bottom: 1px solid var(--line); }
-  #bar.info { display: block; color: var(--muted); background: var(--panel); }
-  #bar.warn { display: block; color: var(--warn); background: var(--warn-soft); }
-  #bar.error { display: block; color: var(--error); background: var(--error-soft); font-weight: 600; }
-  #meta { font-size: 12.5px; color: var(--muted); margin-left: auto; text-align: right; }
-  #meta .time.warn { color: var(--warn); font-weight: 600; }
-  #recording { display: none; color: var(--error); font-weight: 700; font-size: 12.5px; }
-  main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 0; }
-  section { overflow-y: auto; padding: 16px; min-height: 0; position: relative; }
-  section + section { border-left: 1px solid var(--line); }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 10px; }
-  h3 { font-size: 14px; margin: 18px 0 6px; color: var(--muted); }
-  ol, ul { list-style: none; padding: 0; margin: 0; }
-  li.q { display: flex; gap: 10px; padding: 7px 8px; border-radius: 6px; align-items: flex-start; }
-  li.q.next, .follow li.next { background: var(--accent-soft); }
-  .answered > div > .text, .follow li.answered .text, .skipped .text { color: var(--muted); text-decoration: line-through; }
-  .num { color: var(--muted); min-width: 22px; text-align: right; }
-  input[type=checkbox] { margin-top: 4px; width: 16px; height: 16px; accent-color: var(--done); flex: none; }
-  .tag { font-size: 11px; color: var(--accent); margin-left: 6px; }
-  .tag.partial { color: var(--warn); }
-  .tag.asknext { color: #b45309; font-weight: 600; }
-  .follow { margin: 4px 0 0 0; }
-  .follow li { display: flex; gap: 8px; font-size: 14px; padding: 3px 4px; border-radius: 4px; align-items: flex-start; }
-  ul.parts { margin: 2px 0 0; padding: 0; list-style: none; }
-  ul.parts li { font-size: 14px; line-height: 1.4; margin-top: 2px; }
-  .answered > div > ul.parts li, .skipped > div > ul.parts li { color: var(--muted); text-decoration: line-through; }
-  .qnotes { margin-top: 6px; }
-  .qnotes .notes { margin: 6px 0 0; padding: 6px 10px; list-style: none; border-left: 3px solid #d97706;
-    background: var(--accent-soft); border-radius: 4px; }
-  .qnotes .notes li { font-size: 13px; line-height: 1.45; font-style: italic; color: var(--ink); margin: 2px 0; }
-  .row-actions { margin-left: auto; padding-left: 8px; white-space: nowrap; }
-  .line { margin: 0 0 10px; }
-  .who { font-weight: 600; margin-right: 6px; }
-  .who.Them { color: var(--accent); }
-  .clock { color: var(--muted); font-size: 12px; margin-right: 6px; }
-  .partial-line { color: var(--muted); font-style: italic; }
-  .mark { display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }
-  .mark.worth { background: #fef3c7; color: #92400e; }
-  .mark.off { background: #ede9fe; color: #5b21b6; }
-  .mark.asked { background: var(--accent-soft); color: var(--accent); }
-  .mark.wrap { background: #e5e7eb; color: #374151; }
-  .mark.suspect { background: var(--error-soft); color: var(--error); }
-  .empty { color: var(--muted); }
-  #live { position: sticky; bottom: 0; float: right; display: none; }
-  #asknext { display: none; margin: 12px 16px 4px; padding: 14px 20px 16px; background: var(--panel);
-             border: 1px solid var(--line); border-left: 6px solid var(--accent); border-radius: 10px;
-             box-shadow: 0 2px 10px rgba(0,0,0,.06); }
-  #asknext.show { display: block; }
-  #asknext.followup { border-left-color: #d97706; }
-  #asknext.pulse { animation: pulse 1.6s ease-out; }
-  @keyframes pulse { 0% { box-shadow: 0 0 0 6px rgba(50,106,182,.35); } 100% { box-shadow: 0 2px 10px rgba(0,0,0,.06); } }
-  #asknext .meta { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
-  #asknext .label { font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
-  #asknext.followup .label { color: #b45309; }
-  #asknext .by { margin-left: auto; padding: 2px 10px; border-radius: 999px; background: var(--accent-soft);
-                 color: var(--accent); font-weight: 600; }
-  #asknext .text { font-size: 22px; line-height: 1.4; font-weight: 600; color: var(--ink); }
-  #asknext .parent { font-size: 14px; color: var(--muted); margin-top: 6px; }
-  #onnow { margin: 12px 16px 0; padding: 10px 20px 12px; background: var(--panel); border-radius: 10px;
-    border-left: 5px solid #d97706; }
-  #onnow .meta { font-size: 13px; color: #b45309; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-  #onnow .first { font-size: 15px; color: var(--muted); margin-top: 4px; }
-  #onnow .then { margin: 4px 0 0; padding: 0; list-style: none; }
-  #onnow .then li { font-size: 17px; font-weight: 500; color: var(--ink); margin-top: 3px; }
-  #onnow .notes { margin: 8px 0 0; padding: 6px 12px; list-style: none; background: var(--accent-soft); border-radius: 4px; }
-  #onnow .notes li { font-size: 14px; font-style: italic; color: var(--ink); margin: 2px 0; }
-  #onnow .then:empty, #onnow .notes:empty { display: none; }
-  #asknext .intro { font-size: 15px; color: var(--muted); margin-bottom: 8px; }
-  #asknext .intro:empty, #asknext .then:empty, #asknext .notes:empty { display: none; }
-  #asknext .then { margin: 6px 0 0; padding: 0; list-style: none; }
-  #asknext .then li { font-size: 18px; line-height: 1.4; font-weight: 500; color: var(--ink); margin-top: 4px; }
-  #asknext .notes { margin: 10px 0 0; padding: 8px 12px; list-style: none; border-left: 3px solid #d97706;
-    background: var(--accent-soft); border-radius: 4px; }
-  #asknext .notes li { font-size: 14px; line-height: 1.45; font-style: italic; color: var(--ink); margin: 2px 0; }
-  #asknext .actions { margin-top: 8px; display: flex; gap: 8px; }
-  #asknext.show:has(+ #focus-strip:not([hidden])) { margin-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-  #focus-strip { margin: 0 16px 8px; display: flex; align-items: stretch; background: var(--panel);
-    border: 1px solid var(--line); border-top: 0; border-left: 6px solid var(--line);
-    border-radius: 0 0 10px 10px; min-height: 40px; font-size: 14px; }
-  #focus-strip .rem { flex: 1 1 auto; display: flex; align-items: center; gap: 10px; padding: 7px 14px; min-width: 0; }
-  #focus-strip .k { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
-    color: var(--muted); white-space: nowrap; }
-  #focus-strip ul { list-style: none; margin: 0; padding: 0; }
-  #focus-strip li { display: inline; }
-  #focus-strip li + li::before { content: "\00B7"; color: var(--muted); margin: 0 8px; }
-  #focus-strip .src { font-size: 12px; color: var(--muted); white-space: nowrap; margin-left: auto; padding-left: 8px; }
-  #focus-strip.unavailable .rem { color: var(--muted); }
-  #focus-strip .skel { display: inline-block; height: 12px; width: 90px; border-radius: 6px; background: var(--line); }
-  #focus-box { margin: 12px 16px 0; padding: 16px 18px; background: var(--panel); border: 1px solid var(--line);
-    border-radius: 10px; }
+  #stop { display: none; }
+  body.live #stop, body.save-failed #stop { display: inline-block; }
+  select { border: 1px solid var(--line2); background: var(--panel); border-radius: 6px; padding: 7px 9px;
+           max-width: 100%; min-height: 32px; }
+  header.hdr { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--panel);
+               border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .ttl { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex: 1; }
+  .ttl h1 { font-size: 16px; line-height: 1.2; margin: 0; color: var(--blue); font-weight: 700; white-space: nowrap; }
+  #title { font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .r { display: flex; align-items: center; justify-content: flex-end; gap: 8px 12px; flex-wrap: wrap; }
+  #header-setup-slot { display: flex; align-items: center; min-width: 0; }
+  #header-setup-slot:empty { display: none; }
+  #history { border-color: transparent; background: transparent; color: var(--blue-ink); font-weight: 700; }
+  #history:hover { background: var(--blue-soft); }
+  #recording { display: none; color: var(--error); font-weight: 700; font-size: 13px; }
+  .elapsed { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; color: var(--ink); }
+  .elapsed.warn { color: var(--warn); }
+  .state { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #9aa3ad; display: inline-block; }
+  .state.live .dot { background: var(--met); }
+  #saved-calls { padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+                 display: flex; flex-wrap: wrap; gap: 6px; }
+  .statusline { padding: 6px 16px; font-size: 13px; border-bottom: 1px solid var(--line); background: var(--panel);
+                color: var(--muted); overflow-wrap: anywhere; }
+  .statusline.warn { background: var(--warn-soft); color: var(--warn); font-weight: 700; }
+  .statusline.error { background: var(--error-soft); color: var(--error); font-weight: 700; }
+  #bar:empty { display: none; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 22px 16px 8px; width: 100%; }
+  body.live #start-screen { display: none; }
+  .card, #focus-box, #call-setup { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+                                   padding: 16px 18px; margin: 0 0 14px; }
+  #call-setup > summary { list-style: none; cursor: pointer; font-size: 13px; color: var(--blue-ink);
+                          padding: 6px 8px; border-radius: 6px; min-height: 32px; display: inline-flex; align-items: center; }
+  #call-setup > summary::-webkit-details-marker { display: none; }
+  body:not(.live) #call-setup > summary { display: none; }
+  body:not(.live) #call-setup > .setup-body { display: block !important; }
+  body:not(.live) .locked-note { display: none; }
+  body.live #call-setup { background: transparent; border: 0; padding: 0; margin: 0; border-radius: 0; position: relative; width: 100%; }
+  body.live #call-setup > summary { display: inline-flex; }
+  body.live #call-setup h2 { display: none; }
+  body.live #call-setup[open] > .setup-body { position: absolute; z-index: 5; top: 100%; right: 0;
+    width: min(320px, calc(100vw - 24px)); max-height: min(70vh, 480px); overflow: auto; margin-top: 4px;
+    background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 10px;
+    box-shadow: 0 6px 18px rgba(0,0,0,.12); font-size: 13px; }
+  body.live #call-setup .form { grid-template-columns: 1fr; gap: 4px; }
+  .locked-note { margin: 0 0 8px; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  main h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: 0 0 8px; font-weight: 700; }
+  h3 { font-size: 13px; margin: 14px 0 4px; color: var(--muted); font-weight: 400; }
+  .form { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 10px 14px; align-items: center; font-size: 14px; }
+  .form select, .form input, #call-participant { width: 100%; max-width: 100%; }
+  #client-prep { grid-column: 1 / -1; }
+  #client-pick { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 10px 14px; align-items: center; }
+  #client-pick .startrow { grid-column: 1 / -1; }
+  #last-review { margin-top: 8px; }
+  .startrow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
   #focus-box h2 { font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--ink); margin: 0 0 10px; }
   #focus-box ol { list-style: decimal; margin: 0; padding-left: 22px; font-size: 16px; }
   #focus-box li { margin: 4px 0; }
   #focus-box .note, #focus-box .status { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
   #focus-box .status { margin-top: 0; font-size: 16px; color: var(--ink); }
-  #toasts { position: fixed; bottom: 20px; right: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 10; }
-  .toast { background: #1f2933; color: #fff; padding: 10px 14px; border-radius: 8px; font-size: 14px;
-           box-shadow: 0 6px 18px rgba(0,0,0,.25); animation: toast 6s forwards; }
-  @keyframes toast { 0% { opacity: 0; transform: translateY(-6px); } 6% { opacity: 1; transform: none; }
-                     85% { opacity: 1; } 100% { opacity: 0; } }
+  #asknext { display: none; margin: 14px 16px 0; padding: 16px 22px 14px; background: var(--panel);
+             border: 1px solid var(--line); border-left: 6px solid var(--blue); border-radius: 10px;
+             box-shadow: 0 2px 10px rgba(0,0,0,.05); }
+  #asknext.show { display: block; }
+  body.live #asknext { max-height: 46vh; overflow: auto; }
+  #asknext .meta { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  #asknext .label { font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--blue); }
+  #asknext .by { margin-left: auto; padding: 2px 10px; border-radius: 999px; background: var(--blue-soft);
+                 color: var(--blue-ink); font-weight: 700; }
+  #asknext .text { font-size: 24px; line-height: 1.35; font-weight: 700; overflow-wrap: anywhere; }
+  #asknext .intro { font-size: 15px; color: var(--muted); margin-bottom: 8px; }
+  #asknext .intro:empty, #asknext-then:empty, #asknext-notes:empty, #onnow-then:empty, #onnow-notes:empty { display: none; }
+  #asknext-then { margin: 6px 0 0; padding: 0; list-style: none; }
+  #asknext-then li { font-size: 18px; line-height: 1.4; font-weight: 500; margin-top: 4px; }
+  #asknext-notes, .qnotes .notes { margin: 10px 0 0; padding: 7px 12px; list-style: none; border-left: 3px solid var(--line2);
+                                   background: var(--bg); border-radius: 4px; }
+  #asknext-notes li, .qnotes .notes li { font-size: 14px; line-height: 1.45; font-style: italic; margin: 2px 0; }
+  #asknext .parent { font-size: 14px; color: var(--muted); margin-top: 6px; }
+  #asknext .parent:empty { display: none; }
+  #asknext .foot { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: flex-start; margin-top: 10px; font-size: 13px;
+                   position: sticky; bottom: 0; background: var(--panel); padding-top: 8px; }
+  #asknext .open { color: var(--muted); flex: 1 1 200px; min-width: 0; }
+  #onnow .first, #onnow .then li, #onnow .notes li { font-size: 13px; font-weight: 400; color: var(--muted); }
+  #onnow .then, #onnow .notes { margin: 4px 0 0; padding: 0; list-style: none; }
+  #asknext .acts { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px; }
+  #asknext.show:has(+ #focus-strip:not([hidden])) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+  #focus-strip { margin: 14px 16px 8px; display: flex; align-items: stretch; background: var(--panel);
+                 border: 1px solid var(--line); border-left: 6px solid var(--line2); border-radius: 10px;
+                 min-height: 40px; font-size: 14px; }
+  #asknext.show + #focus-strip:not([hidden]) { margin-top: 0; border-top: 0; border-radius: 0 0 10px 10px; }
+  #focus-strip .rem { flex: 1 1 auto; display: flex; align-items: center; gap: 10px; padding: 7px 14px; min-width: 0; }
+  #focus-strip .k { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+                    color: var(--muted); white-space: nowrap; }
+  #focus-strip ul { list-style: none; margin: 0; padding: 0; min-width: 0; }
+  #focus-strip li { display: inline; }
+  #focus-strip li + li::before { content: "\00B7"; color: var(--muted); margin: 0 8px; }
+  #focus-strip .src { font-size: 12px; color: var(--muted); white-space: nowrap; margin-left: auto; padding-left: 8px; }
+  #focus-strip.unavailable .rem { color: var(--muted); }
+  #focus-strip .skel { display: inline-block; height: 12px; width: 90px; border-radius: 6px; background: #e6e8eb; }
+  .ptabs { display: none; }
+  .ptabs .seg { border: 1px solid var(--line2); background: var(--panel); border-radius: 999px; padding: 5px 11px;
+                min-height: 32px; cursor: pointer; }
+  .ptabs .seg.on { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 700; }
+  main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 0;
+         margin-top: 14px; border-top: 1px solid var(--line); }
+  body:not(.live) main { min-height: 280px; }
+  main > section { overflow-y: auto; padding: 14px 16px; min-height: 0; min-width: 0; position: relative; background: var(--panel); }
+  main > section + section { border-left: 1px solid var(--line); }
+  ol, ul { list-style: none; padding: 0; margin: 0; }
+  li.q { display: flex; gap: 10px; padding: 7px 8px; border-radius: 6px; align-items: flex-start; }
+  li.q > div, .follow li > div { min-width: 0; }
+  li.q.next, .follow li.next { background: var(--blue-soft); }
+  .answered > div > .text, .follow li.answered .text, .skipped .text { color: var(--muted); text-decoration: line-through; }
+  .num { color: var(--muted); min-width: 22px; text-align: right; }
+  input[type=checkbox] { margin-top: 3px; width: 17px; height: 17px; accent-color: var(--met); flex: none; }
+  .tag { font-size: 12px; color: var(--muted); margin-left: 6px; }
+  .tag.partial { color: var(--warn); }
+  .tag.asknext { color: var(--blue-ink); font-weight: 700; }
+  .follow { margin: 4px 0 0; padding: 0 0 0 4px; border-left: 2px solid var(--line); }
+  .follow li { display: flex; gap: 8px; font-size: 14px; padding: 3px 6px; border-radius: 4px; align-items: flex-start; }
+  ul.parts { margin: 2px 0 0; padding: 0; list-style: none; border: 0; }
+  ul.parts li { font-size: 14px; line-height: 1.4; margin-top: 2px; display: block; }
+  .answered > div > ul.parts li, .skipped > div > ul.parts li { color: var(--muted); text-decoration: line-through; }
+  .qnotes { margin-top: 6px; }
+  .text, .line, .carry-title { overflow-wrap: anywhere; }
+  .row-actions { margin-left: auto; padding-left: 8px; white-space: nowrap; }
+  .line { margin: 0 0 10px; }
+  .who { font-weight: 700; margin-right: 6px; }
+  .who.Them { color: var(--blue-ink); }
+  .clock { color: var(--muted); font-size: 12px; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .partial-line { color: var(--muted); font-style: italic; }
+  .mark { display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 700;
+          background: #eef0f3; color: #374151; }
+  .mark.worth { background: var(--warn-soft); color: var(--warn); }
+  .mark.off { background: #ede9fe; color: #5b21b6; }
+  .mark.asked { background: var(--blue-soft); color: var(--blue-ink); }
+  .mark.wrap { background: #e5e7eb; color: #374151; }
+  .mark.suspect { background: var(--error-soft); color: var(--error); }
+  .empty { color: var(--muted); }
+  #live { position: sticky; bottom: 0; float: right; display: none; }
   .review-detail { margin-top: 6px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
   .review-detail p { margin: 4px 0; }
   .review-detail button { margin: 4px 6px 0 0; }
   #date-review { display: grid; gap: 8px; }
   #date-review form { border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
   #date-review input { max-width: 100%; margin: 4px 6px 4px 0; }
-  .follow li.new { animation: flash 4s ease-out; }
-  @keyframes flash { 0%, 40% { background: #fde68a; } 100% { background: transparent; } }
   [hidden] { display: none !important; }
-  #client-prep, #actions-area { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 16px; }
-  #client-prep { padding: 7px 16px; }
-  #call-participant { width: 8rem; }
+  #actions-area { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 16px; max-height: 44vh; overflow: auto; }
   #carry { margin: 0 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-  #carry > summary { cursor: pointer; padding: 7px 10px; font-size: 13px; font-weight: 600; }
+  #carry > summary { cursor: pointer; padding: 7px 10px; font-size: 13px; font-weight: 700; color: var(--blue-ink); }
   #carry-summary-count { color: var(--muted); font-weight: 400; margin-left: 6px; }
   #carry-actions { max-height: min(25vh, 230px); overflow: auto; padding: 0 10px; }
   #carry-actions .action-row { padding: 7px 0; }
   .carry-item { display: flex; align-items: flex-start; gap: 8px; min-width: 0; cursor: pointer; }
-  .carry-title { overflow-wrap: anywhere; font-weight: 500; }
+  .carry-title { font-weight: 500; }
   .carry-meta { margin-left: 24px; overflow-wrap: anywhere; }
   .carry-details { margin-left: 24px; font-size: 13px; color: var(--muted); }
-  .carry-details summary { cursor: pointer; }
+  .carry-details summary { cursor: pointer; color: var(--blue-ink); }
   .carry-context { white-space: pre-wrap; overflow-wrap: anywhere; margin: 5px 0 0; }
-  #actions-area { max-height: 44vh; overflow: auto; }
   .action-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .action-controls label { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .action-note { font-size: 13px; color: var(--muted); margin: 3px 0; }
@@ -164,8 +200,8 @@
   .action-row { padding: 6px 0; border-top: 1px solid var(--line); }
   .action-list { margin: 4px 0; }
   #action-readback { list-style: decimal inside; padding-left: 2px; }
-  .action-field { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
-                  padding: 4px 7px; border-radius: 5px; max-width: 100%; }
+  .action-field { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line2);
+                  padding: 7px 9px; border-radius: 6px; max-width: 100%; min-height: 32px; }
   .action-text { min-width: min(220px, 100%); }
   .review-action-title { overflow-wrap: anywhere; }
   .review-source { margin: 4px 0 7px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
@@ -179,70 +215,127 @@
   #review-destination { overflow-wrap: anywhere; }
   #file-proposal { border-top: 1px solid var(--line); margin-top: 8px; padding: 0 0 5px; }
   #exact-file-changes { margin-bottom: 8px; }
-  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; } }
   @media (max-width: 760px) {
-    body { height: auto; min-height: 100svh; }
-    header { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    header h1 { margin: 0; overflow-wrap: anywhere; }
-    header select { min-width: 0; width: 100%; text-overflow: ellipsis; }
-    #recording, #meta { grid-column: 1 / -1; margin: 0; text-align: left; }
-    #call-participant { width: 6.5rem; }
+    header.hdr { padding: 8px 12px; gap: 8px; }
+    .ttl { flex-basis: 100%; flex-direction: column; align-items: flex-start; gap: 0; }
+    #title { white-space: normal; }
+    .r { width: 100%; justify-content: flex-start; }
+    body.live #header-setup-slot:has(#call-setup[open]) { flex-basis: 100%; }
+    body.live #call-setup[open] > .setup-body { position: static; width: auto; max-height: none; box-shadow: none; margin-top: 8px; }
+    #client-pick { grid-template-columns: 1fr; }
+    .wrap { padding: 14px 10px 8px; }
+    .form { grid-template-columns: 1fr; gap: 4px; }
+    .form label { margin-top: 8px; }
+    #asknext { margin: 10px 10px 0; padding: 12px 14px 10px; }
+    #asknext .text { font-size: 20px; }
+    #asknext-then li { font-size: 16px; }
+    #asknext .acts { margin-left: 0; }
     #focus-strip { margin: 0 10px 8px; }
+    #asknext.show + #focus-strip:not([hidden]) { margin-top: 0; }
     #focus-strip .rem { flex-wrap: wrap; align-items: flex-start; }
     #focus-strip li { display: block; }
     #focus-strip li + li::before { content: none; }
-    #focus-strip .src { margin-left: 0; padding-left: 0; flex-basis: 100%; }
-    #focus-box { margin: 10px 10px 0; }
-    main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
-    main > section { overflow: visible; }
+    #focus-strip .src { margin-left: 0; padding-left: 0; flex-basis: 100%; white-space: normal; }
+    .ptabs { display: flex; gap: 6px; padding: 12px 10px 0; }
+    .ptabs .seg { flex: 1; }
+    main { grid-template-columns: minmax(0, 1fr); margin-top: 8px; }
+    main > section + section { border-left: 0; }
+    body.pane-transcript #question-pane { display: none; }
+    body:not(.pane-transcript) #transcript-pane { display: none; }
     #actions-area, #carry-actions { max-height: none; }
-    section + section { border-left: 0; border-top: 1px solid var(--line); }
+    .statusline { padding: 6px 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; }
   }
 </style>
 </head>
 <body>
-<header>
-  <h1 id="title">Call Coach</h1>
-  <button id="history">Saved calls</button>
-  <button id="choose">Choose questions…</button>
-  <select id="mic" aria-label="Microphone"><option value="">Microphone: system default</option></select>
-  <select id="app" aria-label="Call audio"><option value="">Call audio: all system sound</option></select>
-  <button id="start" class="primary" disabled>Start</button>
-  <button id="stop" disabled>Stop</button>
-  <span id="recording" role="status"></span>
-  <span id="meta">Use headphones.</span>
+<header class="hdr">
+  <div class="ttl">
+    <h1>Call Coach</h1>
+    <span id="title">Ready</span>
+  </div>
+  <div class="r">
+    <button id="history" type="button">Saved calls</button>
+    <span id="recording" role="status"></span>
+    <span id="meta" hidden></span>
+    <span id="call-state" class="state" hidden><span class="dot" aria-hidden="true"></span><span id="call-state-label"></span></span>
+    <span id="header-setup-slot"></span>
+    <button id="stop" class="stop" type="button" disabled>Stop</button>
+  </div>
 </header>
 <div id="saved-calls" hidden></div>
-<div id="bar" role="status" aria-live="polite"></div>
-<aside id="client-prep" aria-label="Prepare the call">
-  <div class="action-controls">
-    <div class="action-controls" id="client-pick" hidden>
-      <label>Client <select id="client-choice"><option value="__unset">Choose a client</option><option value="">No client</option></select></label>
-      <label>1:1 participant <input id="call-participant" class="action-field" maxlength="100"></label>
-      <button id="confirm-client" disabled>Confirm client</button>
-      <span id="client-status" class="action-note" role="status"></span>
-    </div>
-    <button id="last-review" class="small">Review latest saved call</button>
+<div id="bar" class="statusline" role="status" aria-live="polite">Use headphones.</div>
+<div class="wrap" id="start-screen">
+  <div id="start-setup-slot">
+    <details id="call-setup">
+      <summary>Call setup</summary>
+      <div class="setup-body">
+        <h2>Set up the call</h2>
+        <p class="locked-note muted small">Locked while the call runs.</p>
+        <div class="form">
+          <label for="choose">Questions</label>
+          <div class="startrow"><button id="choose" type="button">Choose questions…</button></div>
+          <aside id="client-prep" aria-label="Prepare the call">
+            <div id="client-pick" hidden>
+              <label for="client-choice">Client</label>
+              <select id="client-choice"><option value="__unset">Choose a client</option><option value="">No client</option></select>
+              <label for="call-participant">1:1 participant</label>
+              <input id="call-participant" class="action-field" maxlength="100">
+              <div class="startrow">
+                <button id="confirm-client" type="button" disabled>Confirm client</button>
+                <span id="client-status" class="action-note" role="status"></span>
+              </div>
+            </div>
+            <button id="last-review" class="small" type="button">Review latest saved call</button>
+          </aside>
+          <label for="mic">Microphone</label>
+          <select id="mic" aria-label="Microphone"><option value="">Microphone: system default</option></select>
+          <label for="app">Call audio</label>
+          <select id="app" aria-label="Call audio"><option value="">Call audio: all system sound</option></select>
+        </div>
+      </div>
+    </details>
   </div>
-</aside>
-<div id="focus-box" role="region" aria-label="Focus for this call" hidden>
-  <h2>Focus for this call</h2>
-  <p id="focus-box-status" class="status" hidden></p>
-  <ol id="focus-box-items"></ol>
-  <p id="focus-box-note" class="note"></p>
+  <div id="focus-box" class="card" role="region" aria-label="Focus for this call" hidden>
+    <h2>Focus for this call</h2>
+    <p id="focus-box-status" class="status" hidden></p>
+    <ol id="focus-box-items"></ol>
+    <p id="focus-box-note" class="note"></p>
+  </div>
+  <div class="startrow">
+    <button id="start" class="primary" type="button" disabled>Start</button>
+    <span class="muted small">Use headphones. Call Coach never stops a call by itself.</span>
+  </div>
 </div>
-<div id="onnow" hidden><div class="meta" id="onnow-label"></div><div class="first" id="onnow-first"></div>
-  <ul class="then" id="onnow-then"></ul><ul class="notes" id="onnow-notes" aria-label="Your notes"></ul></div>
-<div id="asknext" aria-live="polite"><div class="meta"><span class="label">Ask next</span><span id="asknext-kind"></span><span class="by" id="asknext-by"></span></div>
+<div id="asknext" aria-live="polite">
+  <div class="meta"><span class="label">Ask next</span><span id="asknext-kind"></span><span class="by" id="asknext-by"></span></div>
   <div class="intro" id="asknext-intro"></div>
-  <div class="text" id="asknext-text"></div><ul class="then" id="asknext-then"></ul>
-  <ul class="notes" id="asknext-notes" aria-label="Your notes"></ul><div class="parent" id="asknext-parent"></div>
-  <div class="actions"><button class="small" id="asknext-skip">Skip this question</button>
-    <button class="small" id="asknext-order" hidden>Back to list order</button></div></div>
+  <div class="text" id="asknext-text"></div>
+  <ul class="then" id="asknext-then"></ul>
+  <ul class="notes" id="asknext-notes" aria-label="Your notes"></ul>
+  <div class="parent" id="asknext-parent"></div>
+  <div class="foot">
+    <div id="onnow" class="open" hidden>
+      <div id="onnow-label"></div>
+      <div class="first" id="onnow-first"></div>
+      <ul class="then" id="onnow-then"></ul>
+      <ul class="notes" id="onnow-notes" aria-label="Your notes"></ul>
+    </div>
+    <div class="acts">
+      <button class="small" id="asknext-skip" type="button">Skip this question</button>
+      <button class="small" id="asknext-order" type="button" hidden>Back to list order</button>
+    </div>
+  </div>
+</div>
 <div id="focus-strip" class="strip" role="region" aria-label="Focus for this call" hidden>
   <div class="rem"><span class="k">Focus</span><ul id="focus-items"></ul><span id="focus-msg"></span><span id="focus-src" class="src"></span></div>
 </div>
-<div id="toasts" aria-live="polite"></div>
+<div class="ptabs" role="tablist" aria-label="Show">
+  <button type="button" class="seg on" id="tab-questions" role="tab" aria-selected="true" aria-controls="question-pane">Questions</button>
+  <button type="button" class="seg" id="tab-transcript" role="tab" aria-selected="false" aria-controls="transcript-pane">Transcript</button>
+</div>
 <main>
   <section id="question-pane" aria-label="Questions">
     <h2>Questions</h2>
@@ -257,7 +350,7 @@
     <div id="date-review" aria-label="Dates to review"></div>
     <div id="transcript"><p class="empty">The transcript appears here once the call starts.</p></div>
     <div id="partials"></div>
-    <button id="live" class="primary">Jump to live</button>
+    <button id="live" class="primary" type="button">Jump to live</button>
   </section>
 </main>
 <section id="actions-area" aria-label="Call actions and review" hidden>
@@ -268,12 +361,12 @@
       <h3 id="review-heading">Commitments to review</h3>
       <ul id="review-actions" class="action-list"></ul>
       <details id="incomplete-actions" hidden><summary>Actions needing an owner or transcript line</summary><ul id="review-incomplete"></ul></details>
-      <button id="add-review-action" class="small" hidden>Add missed commitment</button>
+      <button id="add-review-action" class="small" type="button" hidden>Add missed commitment</button>
       <div id="review-editor" hidden></div>
       <div class="action-controls" id="review-controls">
-        <button id="make-preview">Review file changes</button>
-        <button id="refresh-client-actions" class="small">Refresh client actions</button>
-        <button id="cancel-filing" class="small">Cancel filing</button>
+        <button id="make-preview" type="button">Review file changes</button>
+        <button id="refresh-client-actions" class="small" type="button">Refresh client actions</button>
+        <button id="cancel-filing" class="small" type="button">Cancel filing</button>
       </div>
       <div id="file-proposal" hidden>
         <p id="review-destination"></p>
@@ -281,7 +374,7 @@
           <summary>Exact file changes</summary>
           <pre id="action-diff" tabindex="0" aria-label="Proposed file changes"></pre>
         </details>
-        <button id="approve-filing" class="primary">Approve and write to this file</button>
+        <button id="approve-filing" class="primary" type="button">Approve and write to this file</button>
       </div>
       <details id="review-improvements" hidden>
         <summary>Improve Call Coach</summary>
@@ -294,6 +387,11 @@
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 let state = null, signedIn = true, lastMessageAt = Date.now();
+let pinnedNotice = "", setupInHeader = false;
+
+function callIsLive(s) {
+  return s.state === "starting" || s.state === "listening" || s.state === "stopping";
+}
 
 async function post(path, body) {
   try {
@@ -308,15 +406,20 @@ async function post(path, body) {
   }
 }
 
-function showBar(text, severity) { const b = $("bar"); b.textContent = text; b.className = text ? severity : ""; }
+function showBar(text, severity) {
+  const b = $("bar");
+  const extra = pinnedNotice && (!text || !text.includes(pinnedNotice)) ? pinnedNotice : "";
+  const combined = [text, extra].filter(Boolean).join(" ");
+  b.textContent = combined;
+  b.className = "statusline" + (combined ? " " + (severity || "info") : "");
+}
 
 // ---------- questions ----------
 
-let seenFollowups = null, lastQuestionsJson = "";
+let lastQuestionsJson = "";
 const notesOpen = new Map(); // question number -> notes details open, kept across list rebuilds
 function itemRow(item, s, isFollow) {
   const li = el("li", [isFollow ? "" : "q", item.status, s.next && s.next.key === item.key ? "next" : ""].join(" "));
-  if (isFollow && seenFollowups !== null && !seenFollowups.has(item.key)) li.classList.add("new");
   if (!isFollow) li.appendChild(el("span", "num", String(item.number)));
   const box = el("input"); box.type = "checkbox"; box.checked = item.answered; box.dataset.key = item.key; box.dataset.callId = s.call_id || "";
   box.disabled = item.status === "deferred";
@@ -414,7 +517,6 @@ function renderQuestions(s) {
     for (const f of s.loose_followups) ul.appendChild(itemRow(f, s, true));
     host.appendChild(ul);
   }
-  seenFollowups = new Set(s.questions.flatMap((q) => q.followups.map((f) => f.key)).concat(s.loose_followups.map((f) => f.key)));
   if (focused) { const again = host.querySelector(focused); if (again) again.focus(); }  // same control, same item
   followQuestions(s);
 }
@@ -525,12 +627,10 @@ function renderOnNow(s) {
   $("onnow-notes").replaceChildren(...(cur.notes || []).map(t => el("li", "", t)));
 }
 
-let lastNextKey = null;
 function renderAskNext(s) {
   const next = s.next, card = $("asknext");
-  card.classList.toggle("show", Boolean(next) && s.state !== "saved");
-  if (!next) { lastNextKey = null; return; }
-  card.classList.toggle("followup", next.key.includes(".") || next.key.startsWith("f"));
+  card.classList.toggle("show", Boolean(next) && callIsLive(s));
+  if (!next) return;
   $("asknext-kind").textContent = next.kind;
   const parts = next.parts && next.parts.length ? next.parts : [next.text];
   $("asknext-text").textContent = parts[0];
@@ -540,42 +640,59 @@ function renderAskNext(s) {
   $("asknext-by").textContent = next.by === "ai" ? "Picked by AI" : next.by === "jev" ? "They're already on this" : "Next in order";
   $("asknext-parent").textContent = next.parent ? `Follows: ${next.parent}` : "";
   $("asknext-order").hidden = next.by !== "ai";
-  if (lastNextKey !== null && lastNextKey !== next.key) { card.classList.remove("pulse"); void card.offsetWidth; card.classList.add("pulse"); }
-  lastNextKey = next.key;
 }
 
-let seenNotice = null;
 function renderNotices(s) {
-  for (const n of (s.notices || []).filter((n) => seenNotice !== null && n.id > seenNotice)) {
-    const t = el("div", "toast", n.text); $("toasts").appendChild(t); setTimeout(() => t.remove(), 6200);
-  }
-  seenNotice = Math.max(seenNotice ?? 0, ...(s.notices || []).map((n) => n.id), 0);
+  const notices = s.notices || [];
+  pinnedNotice = notices.map((n) => n.text).filter(Boolean).join(" ");
+}
+
+function placeSetup(live) {
+  const setup = $("call-setup");
+  const slot = $(live ? "header-setup-slot" : "start-setup-slot");
+  if (setup.parentElement !== slot) slot.appendChild(setup);
+  if (live && !setupInHeader) setup.open = false;
+  setupInHeader = live;
 }
 
 function renderHeader(s) {
-  $("title").textContent = s.title || "Call Coach";
+  const live = callIsLive(s);
+  document.body.classList.toggle("live", live);
+  document.body.classList.toggle("save-failed", s.state === "save_failed");
+  placeSetup(live);
+  const named = s.title && s.title !== "Call Coach";
+  $("title").textContent = named ? s.title : (live ? "" : "Ready");
   const busy = s.state === "starting" || s.state === "stopping";
   $("start").disabled = s.running || busy || !s.questions.length || s.state === "save_failed" ||
       s.actions?.prepared?.client !== $("client-choice").value ||
       (s.actions?.prepared?.participant || "") !== $("call-participant").value.trim();
   $("stop").disabled = !(s.running || s.state === "save_failed");
-  $("stop").textContent = s.state === "save_failed" ? "Try saving again" : "Stop";
-  $("stop").classList.toggle("suggest", s.running && stopHint);
+  $("stop").textContent = s.state === "save_failed" ? "Try saving again" : (s.running && stopHint ? "Stop when ready" : "Stop");
+  $("stop").classList.toggle("ready", Boolean(s.running && stopHint));
   for (const id of ["choose", "mic", "app"]) $(id).disabled = s.running || busy;
-  let text = s.status;
+  let text = s.status || "";
   if (s.state === "saved" && s.saved.length) text += "  " + s.saved.map((p) => p.split("/").pop()).join(", ");
-  showBar(text, s.severity || "info");
-  const parts = [];
-  if (s.usage) parts.push(`Jev: ${s.usage.requests} checks, ${s.usage.cost_complete === false ? "at least" : "about"} $${s.usage.estimated_cost_usd.toFixed(3)}`);
-  if (s.sends_text_to) parts.push(`Text checked by ${s.sends_text_to}`);
-  parts.push("Use headphones.");
+  const extra = [];
+  if (s.usage) extra.push(`Jev: ${s.usage.requests} checks, ${s.usage.cost_complete === false ? "at least" : "about"} $${s.usage.estimated_cost_usd.toFixed(3)}`);
+  if (s.sends_text_to) extra.push(`Text checked by ${s.sends_text_to}`);
+  if (live) extra.push("Use headphones.");
+  if (s.running && stopHint) extra.push("Sounds like you are wrapping up. Call Coach will not stop by itself.");
+  showBar([text, extra.join(" ")].filter(Boolean).join(" "), s.severity || "info");
   const meta = $("meta");
   meta.replaceChildren();
   if (s.running && s.clock && s.clock.text) {
-    meta.appendChild(el("span", s.clock.warn ? "time warn" : "time", s.clock.text));
-    meta.appendChild(document.createTextNode(" · " + parts.join(" · ")));
+    meta.hidden = false;
+    meta.setAttribute("aria-label", s.clock.text);
+    meta.appendChild(el("span", s.clock.warn ? "elapsed warn" : "elapsed", s.clock.text));
   } else {
-    meta.textContent = parts.join(" · ");
+    meta.hidden = true;
+    meta.removeAttribute("aria-label");
+  }
+  const callState = $("call-state");
+  callState.hidden = !live;
+  if (live) {
+    callState.classList.toggle("live", s.state === "listening");
+    $("call-state-label").textContent = s.state === "starting" ? "Starting" : s.state === "stopping" ? "Stopping" : "Listening";
   }
   $("recording").style.display = s.recording_audio ? "inline" : "none";
   $("recording").textContent = s.recording_audio ? `● Recording audio to ${s.recording_audio}` : "";
@@ -655,7 +772,8 @@ function render(s) {
   if (s.reset || !state) state = s; else state = Object.assign(state, s);
   if (s.lines && s.lines.some((l) => l.wrap_up_candidate)) stopHint = true;
   if (s.reset) stopHint = false;
-  renderHeader(state); renderOnNow(state); renderAskNext(state); renderFocus(state); renderNotices(state); renderQuestions(state); renderDateReviews(state); renderTranscript(s);
+  renderNotices(state);
+  renderHeader(state); renderOnNow(state); renderAskNext(state); renderFocus(state); renderQuestions(state); renderDateReviews(state); renderTranscript(s);
   if (window.renderCallActions) window.renderCallActions(state);
 }
 
@@ -689,6 +807,21 @@ $("transcript-pane").addEventListener("scroll", () => {
   $("live").style.display = following ? "none" : "block";
 });
 $("live").onclick = () => { following = true; const pane = $("transcript-pane"); pane.scrollTop = pane.scrollHeight; $("live").style.display = "none"; };
+
+function showPane(which) {
+  const transcript = which === "transcript";
+  document.body.classList.toggle("pane-transcript", transcript);
+  $("tab-questions").classList.toggle("on", !transcript);
+  $("tab-transcript").classList.toggle("on", transcript);
+  $("tab-questions").setAttribute("aria-selected", transcript ? "false" : "true");
+  $("tab-transcript").setAttribute("aria-selected", transcript ? "true" : "false");
+  if (transcript && following) {
+    const pane = $("transcript-pane");
+    pane.scrollTop = pane.scrollHeight;
+  }
+}
+$("tab-questions").onclick = () => showPane("questions");
+$("tab-transcript").onclick = () => showPane("transcript");
 
 async function loadDevices() {
   const resp = await fetch("/api/devices").catch(() => null);
