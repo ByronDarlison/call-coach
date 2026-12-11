@@ -99,10 +99,10 @@
              box-shadow: 0 2px 10px rgba(0,0,0,.05); }
   #asknext.show { display: block; }
   body.live #asknext { max-height: 46vh; overflow: auto; }
-  #asknext .meta { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  #asknext .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
   #asknext .label { font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--blue); }
   #asknext .by { margin-left: auto; padding: 2px 10px; border-radius: 999px; background: var(--blue-soft);
-                 color: var(--blue-ink); font-weight: 700; }
+                color: var(--blue-ink); font-weight: 700; overflow-wrap: anywhere; }
   #asknext .text { font-size: 24px; line-height: 1.35; font-weight: 700; overflow-wrap: anywhere; }
   #asknext .intro { font-size: 15px; color: var(--muted); margin-bottom: 8px; }
   #asknext .intro:empty, #asknext-then:empty, #asknext-notes:empty, #onnow-then:empty, #onnow-notes:empty { display: none; }
@@ -156,7 +156,10 @@
   .follow li { display: flex; gap: 8px; font-size: 14px; padding: 3px 6px; border-radius: 4px; align-items: flex-start; }
   ul.parts { margin: 2px 0 0; padding: 0; list-style: none; border: 0; }
   ul.parts li { font-size: 14px; line-height: 1.4; margin-top: 2px; display: block; }
+  ul.parts li.covered { color: var(--muted); text-decoration: line-through; }
   .answered > div > ul.parts li, .skipped > div > ul.parts li { color: var(--muted); text-decoration: line-through; }
+  .answered > div > ul.parts li.not-covered, .skipped > div > ul.parts li.not-covered {
+    color: var(--ink); text-decoration: none; }
   .qnotes { margin-top: 6px; }
   .text, .line, .carry-title { overflow-wrap: anywhere; }
   .row-actions { margin-left: auto; padding-left: 8px; white-space: nowrap; }
@@ -424,13 +427,21 @@ function itemRow(item, s, isFollow) {
   const box = el("input"); box.type = "checkbox"; box.checked = item.answered; box.dataset.key = item.key; box.dataset.callId = s.call_id || "";
   box.disabled = item.status === "deferred";
   const lines = !isFollow && item.parts && item.parts.length ? item.parts : [item.text];
-  box.setAttribute("aria-label", `Answered: ${item.key}. ${lines[0]}`);
+  let label = `Answered: ${item.key}. ${lines[0]}`;
+  if (item.early_answer && !item.answered) label += " May already be answered.";
+  box.setAttribute("aria-label", label);
   li.appendChild(box);
   const body = el("div"); body.style.flex = "1";
   body.appendChild(el("span", "text", lines[0]));
   if (lines.length > 1) {
     const parts = el("ul", "parts");
-    for (const part of lines.slice(1)) parts.appendChild(el("li", "", part));
+    const state = item.parts_state || [];
+    lines.slice(1).forEach((part, i) => {
+      const mark = state[i + 1];
+      const row = el("li", mark === "covered" ? "covered" : mark === "not covered" ? "not-covered" : "", part);
+      if (mark === "covered" || mark === "not covered") row.appendChild(el("span", "tag", mark));
+      parts.appendChild(row);
+    });
     body.appendChild(parts);
   }
   const tags = [];
@@ -438,9 +449,12 @@ function itemRow(item, s, isFollow) {
   if (item.asked_live) tags.push(["tag", "asked off-list"]);
   if (item.status === "deferred") tags.push(["tag", "deferred"]);
   if (item.skipped || item.status === "skipped") tags.push(["tag", "skipped" + (item.skip_reason ? `: ${item.skip_reason}` : "")]);
-  else if (item.partial) tags.push(["tag partial", item.parts_answered && item.parts_total
-    ? `partly answered: ${item.parts_answered} of ${item.parts_total} lines` : "partly answered"]);
+  else if (item.partial && !(item.parts_state && item.parts_state[0] === "covered"))
+    tags.push(["tag partial", item.parts_answered && item.parts_total
+      ? `partly answered: ${item.parts_answered} of ${item.parts_total} lines` : "partly answered"]);
   else if (item.asked && !item.answered) tags.push(["tag", "asked"]);
+  if (item.early_answer && !item.answered) tags.push(["tag", "may already be answered"]);
+  if (item.not_checked && !item.answered) tags.push(["tag", "not checked: tick by hand if answered"]);
   if (item.answered && item.decided_by) tags.push(["tag", `ticked by ${item.decided_by}`]);
   if (s.next && s.next.key === item.key) tags.push(["tag asknext", "ask next"]);
   for (const [cls, text] of tags) body.appendChild(el("span", cls, text));
@@ -524,7 +538,7 @@ function renderQuestions(s) {
 // Keep Ask next in view. A manual scroll pauses this for 15 seconds.
 let userScrolledAt = 0, autoScrolling = false;
 function followQuestions(s) {
-  if (!s.running || !s.next || Date.now() - userScrolledAt < 15000) return;
+  if (!s.running || !s.next || s.next.key == null || Date.now() - userScrolledAt < 15000) return;
   const target = $("questions").querySelector(`input[data-key="${CSS.escape(s.next.key)}"]`);
   if (!target) return;
   const pane = $("question-pane"), row = target.closest("li");
@@ -623,7 +637,13 @@ function renderOnNow(s) {
   if (!cur) return;
   $("onnow-label").textContent = `Still open: question ${cur.number}`;
   $("onnow-first").textContent = cur.parts[0] || "";
-  $("onnow-then").replaceChildren(...cur.parts.slice(1).map(t => el("li", "", t)));
+  const state = cur.parts_state || [];
+  $("onnow-then").replaceChildren(...cur.parts.slice(1).map((t, i) => {
+    const row = el("li", "", t);
+    const mark = state[i + 1];
+    if (mark === "covered" || mark === "not covered") row.appendChild(el("span", "tag", mark));
+    return row;
+  }));
   $("onnow-notes").replaceChildren(...(cur.notes || []).map(t => el("li", "", t)));
 }
 
@@ -637,9 +657,13 @@ function renderAskNext(s) {
   $("asknext-intro").textContent = (next.intro || []).join(" ");
   $("asknext-then").replaceChildren(...parts.slice(1).map(t => el("li", "", t)));
   $("asknext-notes").replaceChildren(...(next.notes || []).map(t => el("li", "", t)));
-  $("asknext-by").textContent = next.by === "ai" ? "Picked by AI" : next.by === "jev" ? "They're already on this" : "Next in order";
+  const badges = {ai: "Picked by AI", jev: "They're already on this", early: "May already be answered",
+                  back: "Back to an earlier question", order: "Next in order",
+                  closing_wait: "Closing comes after the reminder"};
+  $("asknext-by").textContent = badges[next.by] || "Next in order";
   $("asknext-parent").textContent = next.parent ? `Follows: ${next.parent}` : "";
   $("asknext-order").hidden = next.by !== "ai";
+  $("asknext-skip").hidden = next.key == null;
 }
 
 function renderNotices(s) {
