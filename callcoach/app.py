@@ -30,6 +30,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
 import webbrowser
 from dataclasses import dataclass
@@ -3648,10 +3649,16 @@ async def serve(args) -> None:
 
 
 def main() -> None:
+    # Handled before the server parser so this branch can drive the already running copy.
+    if len(sys.argv) > 1 and sys.argv[1] == "live-test":
+        from .livetest import main as live_test
+        raise SystemExit(live_test(sys.argv[2:]))
     parser = argparse.ArgumentParser(prog="call-coach", description="Call Coach")
-    parser.add_argument("command", nargs="?", choices=["serve", "open", "doctor", "token"], default="serve",
+    parser.add_argument("command", nargs="?", choices=["serve", "open", "doctor", "token", "live-test"],
+                        default="serve",
                         help="serve (default) runs Call Coach; open signs a browser page in; doctor checks "
-                             "this Mac; token prints the owner's MCP token (--coach: the coaching token)")
+                             "this Mac; token prints the owner's MCP token (--coach: the coaching token); "
+                             "live-test runs the spoken invented-call check")
     parser.add_argument("--questions", type=Path, help="Markdown questions file to load at start")
     parser.add_argument("--open", action="store_true", help="open the page once Call Coach is running")
     parser.add_argument("--coach", action="store_true", help="with token: print the restricted coaching token")
