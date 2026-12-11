@@ -6,32 +6,33 @@ from callcoach import app
 from callcoach.jev import ELSEWHERE, LineCheck, apply_final_scores, apply_scores, emit_trace, part_key
 from callcoach.questions import Question
 
-from .fixtures_unscripted import fill, session, turn
+from .fixtures_unscripted import fill, journey, session, turn
 from .test_core import FakeJev
 from .test_scoring_cache import Scripted
 
 
 def _support(item, window, lines, score, scope, part0, revision=None):
-    start, end = item.windows[window]
-    evidence = app.window_evidence(item, start, end)
-    honest = app.revision(evidence)
-    from callcoach.jev import note_window_revision
-    note_window_revision(item, window, honest)
-    rev = honest if revision is None else revision
-    return {"window": window, "revision": rev, "lines": list(lines), "score": score,
-            "scope": scope, "part0": part0}
+    ids = tuple(lines)
+    if revision is None:
+        by_id = {line["id"]: line for line in app.session.lines}
+        ordered = [by_id[n] for n in ids if n in by_id]
+        revision = app.revision(ordered)
+    return app.append_scoring_event(item, "live", window, revision, ids, score, scope, part0)
 
 
 def _tick(item, support):
     item.status = "answered"
     item.decided_by = "jev"
-    item.decision_support = support
-    item.decision_lines = sorted({n for entry in support for n in entry["lines"]})
-    last = support[-1] if support else {}
-    item.decision_window = last.get("window")
-    item.decision_scope = last.get("scope")
-    item.decision_rev = last.get("revision")
-    item.decision_part0 = last.get("part0")
+    item.decision_support = list(support)
+    item.decision_lines = sorted({n for event_id in support for n in app.event_by_id(event_id).lines})
+    last = app.event_by_id(support[-1]) if support else None
+    if last is None:
+        return
+    item.decision_window = last.window
+    item.decision_scope = last.scope
+    item.decision_rev = last.revision
+    item.decision_part0 = last.part0
+    item.decision_score = last.score if last.score is not None else last.part0
 
 
 class OrderTests(unittest.TestCase):
@@ -537,12 +538,79 @@ class OracleTests(unittest.TestCase):
 
     def test_missing_support_field_fails_off_topic(self):
         q = self._item()
-        entry = _support(q, 0, [12], 0.80, 0.90, None)
-        entry.pop("scope")
+        entry = _support(q, 0, [12], 0.80, None, None)
         _tick(q, [entry])
         tally = app.off_topic_tally([q])
         self.assertGreaterEqual(tally["tick_missing_field"], 1)
         self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_substituted_scope_fails(self):
+        q = self._item(several=True)
+        low = _support(q, 0, [12], 0.80, 0.10, 0.80)
+        _support(q, 0, [12], 0.80, 0.90, 0.80)
+        _tick(q, [low])
+        q.scope_best = 0.90
+        q.decision_scope = 0.90
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_low_scope"], 1)
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_stored_80_line_window_fails(self):
+        q = self._item()
+        q.windows = [[0, 80], [40, 60]]
+        entry = _support(q, 0, [12], 0.80, 0.90, None)
+        _tick(q, [entry])
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_window_over_cap"], 1)
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_changed_supporting_lines_fail(self):
+        q = self._item()
+        by_id = {line["id"]: line for line in app.session.lines}
+        rev = app.revision([by_id[12]])
+        entry = app.append_scoring_event(q, "live", 0, rev, (22,), 0.80, 0.90, None)
+        _tick(q, [entry])
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_rev_mismatch"], 1)
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_nan_scores_fail(self):
+        q = self._item()
+        entry = _support(q, 0, [12], float("nan"), float("nan"), None)
+        _tick(q, [entry])
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_low_score"], 1)
+        self.assertGreaterEqual(tally["tick_low_scope"], 1)
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_inconsistent_singular_fields_fail(self):
+        q = self._item()
+        entry = _support(q, 0, [12], 0.80, 0.90, None)
+        _tick(q, [entry])
+        q.decision_scope = 0.10
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_inconsistent"], 1)
+        self.assertEqual(tally["tick_low_score"], 0)
+        self.assertEqual(tally["tick_low_scope"], 0)
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_bool_and_infinity_fail(self):
+        q = self._item()
+        entry = _support(q, 0, [12], True, float("inf"), None)
+        _tick(q, [entry])
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_low_score"], 1)
+        self.assertGreaterEqual(tally["tick_low_scope"], 1)
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_hand_back_keeps_scoring_events(self):
+        q = self._item()
+        entry = _support(q, 0, [12], 0.80, 0.90, None)
+        _tick(q, [entry])
+        kept = list(app.session.scoring_events)
+        app.set_state(q.key, "auto", "you")
+        self.assertEqual(app.session.scoring_events, kept)
+        self.assertEqual(q.decision_support, [])
 
     def test_growing_open_window_keeps_an_honest_tick(self):
         s = fill(session(), 20)
@@ -663,6 +731,115 @@ class TraceTests(unittest.TestCase):
         q.asked = True
         apply_scores([q], {"1": (0.2, None)}, {"1": "a"}, app.limits)
         self.assertIsNone(jevmod.trace)
+
+
+class JourneyTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncTearDown(self):
+        app.jev = None
+
+    async def test_one_transcript_covers_the_unscripted_shapes(self):
+        from callcoach.jev import LineCheck, score_names, scores_from_names
+
+        class JourneyJev(FakeJev):
+            async def check_interviewer_turn(self, text, *args, **kwargs):
+                found = {
+                    "Can you see my screen?": "1",
+                    "Where should the next workshop be held this spring?": "4",
+                    "Who owns the weekly plan for the whole team?": "1",
+                    "What did the launch change for the team this quarter?": "2",
+                    "Who owns the weekly plan once that window has closed?": "1",
+                    "How many staff joined this year from the new office?": "3",
+                    "What budget was set for the launch and what was actually spent?": "5",
+                    "Who should we hire for the new team?": "6",
+                }.get(text)
+                return LineCheck(is_question=0.99 if found else 0.1, match=found, match_score=0.99,
+                                 match_margin=0.9, substantive=0.2, injection=0.0)
+
+            async def check_answer_turn(self, *args, **kwargs):
+                return LineCheck(injection=0.0, substantive=0.2)
+
+            async def score(self, lines, items, with_fit=True, purpose="answers", only=None, terms=None):
+                ids = [line["id"] for line in lines]
+                texts = " ".join(line.get("text") or "" for line in lines)
+                names = {name for item in items for name in score_names(item, with_fit)}
+                if only is not None:
+                    names &= set(only)
+                answers = {}
+                for name in names:
+                    if name.startswith("f"):
+                        answers[name] = 0.1
+                    elif name.startswith("v"):
+                        answers[name] = 0.9
+                    else:
+                        answers[name] = 0.1
+                if "Twelve staff joined" in texts and 1 in ids and max(ids) <= 5:
+                    answers["a3"] = 0.9
+                    answers["v3"] = 0.9
+                if "core product" in texts and 5 in ids and max(ids) <= 6:
+                    answers["a2p0"] = 0.8
+                    answers["v2"] = 0.9
+                    answers["a2"] = 0.2
+                if "hiring plan" in texts and 80 in ids and 9 not in ids:
+                    answers["a6"] = 0.9
+                    answers["v6"] = 0.9
+                return scores_from_names(items, answers, with_fit)
+
+        s = session()
+        app.jev = JourneyJev()
+        now = 0.0
+        seen = {}
+        for line in journey():
+            s.lines.append(line)
+            await app.review_line(line)
+            now += 20.0
+            await app.score_pass(now=now)
+            seen[line["id"]] = (s.next_item(), [q.asked for q in s.questions],
+                                s.questions[2].early_answer, s.questions[1].status)
+        for _ in range(8):
+            now += 20.0
+            await app.score_pass(now=now)
+        nxt, by = seen[0][0]
+        self.assertEqual(nxt.number, 1)
+        self.assertEqual(by, "order")
+        self.assertFalse(any(seen[0][1]))
+        nxt, _by = seen[1][0]
+        self.assertEqual(nxt.number, 1)
+        self.assertTrue(s.questions[2].early_answer)
+        self.assertNotEqual(s.questions[2].status, "answered")
+        nxt, by = seen[2][0]
+        self.assertTrue(s.questions[3].asked)
+        self.assertEqual(nxt.number, 1)
+        self.assertEqual(by, "back")
+        self.assertEqual(s.questions[1].status, "answered")
+        self.assertEqual(s.questions[1].decided_by, "jev")
+        self.assertEqual(len(s.questions[0].windows), 2)
+        self.assertIsNone(s.next_item()[0])
+        self.assertEqual(s.next_item()[1], "closing_wait")
+        hired = s.questions[5]
+        self.assertTrue(hired.early_answer)
+        self.assertTrue(hired.late_answer)
+        self.assertEqual(hired.status, "open")
+        s.replay_clock = 2200.0
+        self.assertTrue(app.maybe_closing_nudge())
+        nxt, by = s.next_item()
+        self.assertEqual(nxt.number, 7)
+        self.assertEqual(by, "order")
+        self.assertTrue(all(v == 0 for v in app.off_topic_tally().values()))
+
+    async def test_stop_replay_abort_is_not_discarded(self):
+        class ReplayAbort(Exception):
+            pass
+
+        class AbortJev(FakeJev):
+            async def score(self, *args, **kwargs):
+                raise ReplayAbort()
+
+        s = session()
+        s.lines = [turn(0, "You", "Who owns the weekly plan?")]
+        app.mark_asked("1", s.lines[0])
+        app.jev = AbortJev()
+        with self.assertRaises(ReplayAbort):
+            await app.final_scores()
 
 
 if __name__ == "__main__":

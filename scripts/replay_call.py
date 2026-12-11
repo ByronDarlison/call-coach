@@ -19,9 +19,37 @@ import tempfile
 import warnings
 from pathlib import Path
 
-MAX_ATTEMPTS = int(os.environ.get("REPLAY_MAX_ATTEMPTS", "4000"))
-MAX_INPUT_TOKENS = int(os.environ.get("REPLAY_MAX_TOKENS", "25000000"))
+ATTEMPT_CEILING = 4000
+TOKEN_CEILING = 25000000
 MAX_MISSING_USAGE = 50
+MAX_ATTEMPTS = ATTEMPT_CEILING
+MAX_INPUT_TOKENS = TOKEN_CEILING
+
+
+def _bounded(name: str, default: int, ceiling: int) -> int:
+    """An environment override may only lower a cap. It cannot raise it past the ceiling."""
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        value = default
+    else:
+        try:
+            value = int(raw)
+        except ValueError:
+            value = default
+    if value < 0:
+        value = 0
+    if value > ceiling:
+        value = ceiling
+    return value
+
+
+def _apply_caps() -> None:
+    global MAX_ATTEMPTS, MAX_INPUT_TOKENS
+    MAX_ATTEMPTS = _bounded("REPLAY_MAX_ATTEMPTS", ATTEMPT_CEILING, ATTEMPT_CEILING)
+    MAX_INPUT_TOKENS = _bounded("REPLAY_MAX_TOKENS", TOKEN_CEILING, TOKEN_CEILING)
+
+
+_apply_caps()
 KNOWN_PURPOSES = {
     "interviewer", "interviewer retry", "interviewer reask", "answer", "answers",
     "stretch", "final", "contradiction",
@@ -45,6 +73,7 @@ ALLOW = (
 _saved_fd = None
 _dropped = 0
 _attempts = 0
+_settings_before = None
 
 
 class ReplayAbort(Exception):
@@ -79,14 +108,34 @@ def _head() -> str:
     return sha if len(sha) == 40 and all(c in "0123456789abcdef" for c in sha) else "0" * 40
 
 
-def _config_unchanged(started: float) -> int:
-    if os.environ.get("CALL_COACH_REPLAY_STUB"):
-        return 1
+def _settings_path() -> Path | None:
     raw = os.environ.get("CALL_COACH_CONFIG")
-    path = Path(raw) if raw else Path.home() / ".config" / "call-coach" / "config.json"
+    if raw:
+        return Path(raw)
+    if os.environ.get("CALL_COACH_REPLAY_STUB"):
+        return None
+    return Path.home() / ".config" / "call-coach" / "config.json"
+
+
+def _settings_digest() -> str:
+    """Hash of the settings file. A missing file is a fixed token. Stub mode does not read a home config."""
+    path = _settings_path()
+    if path is None:
+        return "stub"
     if not path.exists():
-        return 1
-    return 1 if path.stat().st_mtime < started else 0
+        return "missing"
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _remember_settings() -> None:
+    """Take the settings hash before any request. A later request without it aborts."""
+    global _settings_before
+    _settings_before = _settings_digest()
+
+
+def _require_settings() -> None:
+    if _settings_before is None:
+        raise ReplayAbort()
 
 
 def _load_runtime(app) -> int:
@@ -147,18 +196,18 @@ def _settings_host(app) -> str:
 
 def _check_purpose(purpose: str) -> None:
     if purpose not in KNOWN_PURPOSES:
-        emit("RESULT ABORT")
         raise ReplayAbort()
 
 
 def _check_caps(jev) -> None:
     global _attempts
+    _require_settings()
     _attempts += 1
     stats = getattr(jev, "stats", None)
     tokens = getattr(stats, "input_tokens", 0) or 0
     missing = getattr(stats, "missing_usage", 0) or 0
-    if _attempts > MAX_ATTEMPTS or tokens > MAX_INPUT_TOKENS or missing > MAX_MISSING_USAGE:
-        emit("RESULT ABORT")
+    # Reaching the token or missing-usage limit allows no further attempt.
+    if _attempts > MAX_ATTEMPTS or tokens >= MAX_INPUT_TOKENS or missing >= MAX_MISSING_USAGE:
         raise ReplayAbort()
 
 
@@ -176,9 +225,12 @@ def _outgoing_bad(url, body, expected_host: str, body_keys: frozenset) -> bool:
 def _guard(jev, expected_host: str | None, body_keys: frozenset) -> None:
     """Caps and purpose on each call. Host and body are checked on the real post, against the frozen host
     and the keys _ask builds, so a guard-made dict cannot satisfy itself."""
+    if _settings_before is None:
+        _remember_settings()
 
     def wrap(fn, purpose):
         async def inner(*args, **kwargs):
+            _require_settings()
             _check_purpose(kwargs.get("purpose", purpose))
             if expected_host is None:
                 _check_caps(jev)
@@ -204,8 +256,8 @@ def _guard(jev, expected_host: str | None, body_keys: frozenset) -> None:
         original_post = client.post
 
         async def post(url, *args, **kwargs):
+            _require_settings()
             if _outgoing_bad(url, kwargs.get("json"), expected_host, body_keys):
-                emit("RESULT ABORT")
                 raise ReplayAbort()
             _check_caps(jev)
             return await original_post(url, *args, **kwargs)
@@ -251,6 +303,8 @@ class _Stub:
     async def score(self, lines, items, **kwargs):
         if self.mode == "explode":
             raise RuntimeError("stub failure")
+        if self.mode == "abort":
+            raise ReplayAbort()
         self.requests += 1
         from callcoach.jev import scores_from_names, score_names
         names = {n for item in items for n in score_names(item, kwargs.get("with_fit", False))}
@@ -264,36 +318,45 @@ class _Stub:
                 "input_tokens": 0, "estimated_cost_usd": 0.0, "by_purpose": {}}
 
 
+def _wipe(item, question_cls) -> None:
+    item.status = "open"
+    item.manual = False
+    item.decided_by = item.decided_at = item.decision_score = None
+    item.asked = False
+    item.asked_line = item.stretch_end = item.early_line = None
+    item.windows = []
+    item.high_passes = 0
+    item.evidence_rev = item.scored_rev = ""
+    item.counted_revs = []
+    item.decision_lines = []
+    item.pass_lines = []
+    item.best_score = item.answered_score = item.fit_score = 0.0
+    item.raw_best = item.scope_best = None
+    item.decision_window = item.decision_rev = item.decision_scope = item.decision_part0 = None
+    item.decision_support = []
+    item.early_answer = False
+    item.late_answer = False
+    item.scope_blocked_revs = {}
+    item.not_checked = False
+    item.partial_at_stop = False
+    item.review_after = None
+    item.skip_reason = None
+    item.plan_review = None
+    if isinstance(item, question_cls):
+        item.clear_parts()
+
+
 def _reset(app, questions) -> None:
-    """Drop saved ticks, asks and loose items. The replay starts from the questions and the lines."""
+    """Drop saved ticks, asks, loose items and nested follow-ups. The replay starts from the questions and the lines."""
     from callcoach.questions import Question
     for item in questions:
-        item.status = "open"
-        item.manual = False
-        item.decided_by = item.decided_at = item.decision_score = None
-        item.asked = False
-        item.asked_line = item.stretch_end = item.early_line = None
-        item.windows = []
-        item.high_passes = 0
-        item.evidence_rev = item.scored_rev = ""
-        item.counted_revs = []
-        item.decision_lines = []
-        item.pass_lines = []
-        item.best_score = item.answered_score = item.fit_score = 0.0
-        item.raw_best = item.scope_best = None
-        item.decision_window = item.decision_rev = item.decision_scope = item.decision_part0 = None
-        item.decision_support = []
-        item.early_answer = False
-        item.late_answer = False
-        item.scope_blocked_revs = {}
-        item.not_checked = False
-        item.partial_at_stop = False
-        item.review_after = None
-        item.skip_reason = None
-        item.plan_review = None
-        if isinstance(item, Question):
-            item.clear_parts()
+        _wipe(item, Question)
+        for child in list(getattr(item, "followups", []) or []):
+            _wipe(child, Question)
     app.session.questions = questions
+    app.session.scoring_events = []
+    app.session.scoring_index = {}
+    app.session.scoring_seq = 0
     app.session.loose = []
     app.session.asked = []
     app.session.notices = []
@@ -374,12 +437,10 @@ def _file_count(folder: str | None) -> int:
 def _trace(app, traced: int | None, **kwargs):
     global _dropped
     if traced is None or kwargs.get("q") != traced:
-        _dropped += 1
         return
     scope, answered, part0 = (_num(kwargs.get("scope")), _num(kwargs.get("answered")), _num(kwargs.get("p0")))
     window, length = kwargs.get("i"), kwargs.get("length")
     if not isinstance(window, int) or not isinstance(length, int):
-        _dropped += 1
         return
     phase = kwargs.get("phase") if kwargs.get("phase") in ("live", "stop") else None
     branch = kwargs.get("branch") if kwargs.get("branch") in ("scope_gate", "parts", "whole", "none") else None
@@ -398,6 +459,7 @@ async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
     session.planned_minutes = planned
     session.call_id = "replay"
     session.replay_clock = 0.0
+    _remember_settings()
     questions = [app.item_from_record(q, Question) for q in state.get("questions") or []]
     _reset(app, questions)
     loaded = 0
@@ -473,17 +535,57 @@ def _parse(argv: list[str]) -> tuple[Path, int, list[int], int | None, int | Non
     return path, planned, expect, nonblank, traced
 
 
+def _whole(value) -> float:
+    """A percent's source. Anything that is not a finite number becomes zero."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    if value != value or value in (float("inf"), float("-inf")):
+        return 0.0
+    return float(value)
+
+
+def _emit_ticks(app) -> None:
+    """One COUNT line per automatically ticked listed question. Integers only."""
+    from callcoach.questions import Question
+    for question in app.session.questions:
+        if not isinstance(question, Question) or question.decided_by not in ("jev", "jev at stop"):
+            continue
+        events = []
+        for entry in question.decision_support or []:
+            event = app.event_by_id(entry) if isinstance(entry, int) else None
+            if event is not None:
+                events.append(event)
+        last = events[-1] if events else None
+        if last is None:
+            emit(f"COUNT tick_q={question.number} events=0 window=0 score_pct=0 scope_pct=0 lines_n=0 raw_len=0")
+            continue
+        score = _whole(last.score if last.score is not None else last.part0)
+        scope = _whole(last.scope)
+        if isinstance(last.raw_start, int) and isinstance(last.raw_end, int):
+            raw_len = max(0, last.raw_end - last.raw_start)
+        elif isinstance(last.raw_start, int) and last.lines:
+            raw_len = max(last.lines) - last.raw_start + 1
+        else:
+            raw_len = 0
+        window = last.window if isinstance(last.window, int) else 0
+        emit(f"COUNT tick_q={question.number} events={len(events)} window={window} "
+             f"score_pct={int(round(float(score) * 100))} scope_pct={int(round(float(scope) * 100))} "
+             f"lines_n={len(last.lines)} raw_len={raw_len}")
+
+
 def main(argv: list[str] | None = None) -> int:
-    global _saved_fd, _dropped, _attempts, MAX_ATTEMPTS, MAX_INPUT_TOKENS
+    global _saved_fd, _dropped, _attempts, MAX_ATTEMPTS, MAX_INPUT_TOKENS, _settings_before
     argv = list(sys.argv[1:] if argv is None else argv)
     home = clients = None
     saved_out = saved_err = devnull = None
     code = 2
     try:
         path, planned, expect, nonblank, traced = _parse(argv)
-        started = path.stat().st_mtime
+        _apply_caps()
+        _dropped = 0
+        _attempts = 0
         before_hash = hashlib.sha256(path.read_bytes()).hexdigest()
-        before_mtime = path.stat().st_mtime
+        _remember_settings()
         home = tempfile.mkdtemp(prefix="cc-replay-home-")
         clients = tempfile.mkdtemp(prefix="cc-replay-clients-")
         os.environ["CALL_COACH_HOME"] = home
@@ -522,8 +624,11 @@ def main(argv: list[str] | None = None) -> int:
         emit(f"COUNT scope_blocked_offers={app.scope_blocked_offer_count()}")
         emit(f"COUNT late_answer_offers={app.late_answer_offer_count()}")
         emit(f"COUNT closing_before_nudge={stats.get('closing_before', 0)}")
-        emit(f"COUNT state_unchanged={1 if hashlib.sha256(path.read_bytes()).hexdigest() == before_hash and path.stat().st_mtime == before_mtime else 0}")
-        emit(f"COUNT config_unchanged={_config_unchanged(started)}")
+        state_same = hashlib.sha256(path.read_bytes()).hexdigest() == before_hash
+        config_same = _settings_digest() == _settings_before
+        emit(f"COUNT state_unchanged={1 if state_same else 0}")
+        emit(f"COUNT config_unchanged={1 if config_same else 0}")
+        _emit_ticks(app)
         emit(f"COUNT settings_loaded={stats.get('settings_loaded', 0)}")
         _emit_reqs(app.jev)
         for question in app.session.questions:
@@ -547,14 +652,19 @@ def main(argv: list[str] | None = None) -> int:
         leftover = _file_count(home) + _file_count(clients)
         emit(f"COUNT home_files={leftover}")
         windowed = any(question.windows for question in app.session.questions)
+        generic_listed = int((stats.get("generic") or {}).get("listed", 0))
         gates = {"off_topic": all(v == 0 for v in tally.values()), "home": leftover == 0,
-                 "engaged": engine_on and windowed}
+                 "engaged": engine_on and windowed,
+                 "generic_listed": generic_listed == 0,
+                 "closing_before": int(stats.get("closing_before", 0)) == 0,
+                 "config": config_same,
+                 "dropped": _dropped == 0}
         if expect:
             gates["expect"] = gates["engaged"] and all(number in offered for number in expect)
         if nonblank is not None:
             target = next((q for q in app.session.questions if q.number == nonblank), None)
             gates["nonblank"] = bool(target and ((target.raw_best or 0) > 0 or target.answered_score > 0))
-        gates["state"] = hashlib.sha256(path.read_bytes()).hexdigest() == before_hash
+        gates["state"] = state_same
         for name, ok in gates.items():
             emit(f"GATE {name} {'PASS' if ok else 'FAIL'}")
         emit(f"DROPPED {_dropped}")
@@ -564,6 +674,7 @@ def main(argv: list[str] | None = None) -> int:
         code = 0 if all(gates.values()) else 1
         emit(f"RESULT {'PASS' if code == 0 else 'FAIL'}")
     except ReplayAbort:
+        emit("RESULT ABORT")
         code = 1
     except _JevOff:
         code = 2

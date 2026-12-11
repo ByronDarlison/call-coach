@@ -33,7 +33,7 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 - [x] Closing guard, including overrides and the queue. `tests/test_unscripted.py`.
 - [x] One invented transcript with the named shapes. `tests/fixtures_unscripted.py`.
 - [x] Existing order, re-ask, answer timing, scoring cache, planned length, and screen share suites still pass. `tests/test_core.py`, `tests/test_reask_and_parts.py`, `tests/test_answer_timing.py`, `tests/test_scoring_cache.py`, `tests/test_planned_length.py`, `tests/test_screen_share.py`.
-- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 359 tests, OK.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 374 tests, OK.
 
 ## Repair 1
 
@@ -64,6 +64,13 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 
 - [x] Lines after a window cap, and any line outside that question's windows, are scored as out-of-window evidence on the existing passes. A complete result at the early-answer bar sets `early_answer` and does not tick. `test_answer_after_the_cap_is_offered_not_ticked`, `test_answer_after_the_cap_is_offered_at_stop`.
 - [x] `COUNT late_answer_offers` is the number of questions offered from evidence after the ask. `scripts/replay_call.py`. `tests/test_replay_script.py` `test_open_window_lens_reaches_the_last_line`.
+
+## Repair 6
+
+- [x] An automatic tick cites append-only scoring events. The oracle reads that log, including the raw window length, and rejects a substituted scope, an 80-line window, changed lines, NaN, bool, infinity, and singular fields that do not match the last event. Two windows stay valid. A hand-back keeps the events. `tests/test_unscripted.py` `OracleTests`.
+- [x] Replay gates fail on a listed generic match, Closing before the nudge, a changed settings hash, a changed state hash, a dropped line, and any tally count. Caps cannot rise past 4,000 attempts or 25,000,000 tokens. The token and missing-usage limits stop at the limit. A `ReplayAbort` from a Stop job ends the run. Reset clears nested follow-ups. `tests/test_replay_script.py`.
+- [x] One invented transcript plays the named shapes and the oracle passes. `tests/fixtures_unscripted.py` `journey`. `tests/test_unscripted.py` `test_one_transcript_covers_the_unscripted_shapes`.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 374 tests, OK.
 
 ## Gates this session can prove
 

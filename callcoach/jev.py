@@ -745,6 +745,18 @@ def support_record(window, revision: str, lines, score, scope, part0) -> dict:
             "score": score, "scope": scope, "part0": part0}
 
 
+note_event = None  # app sets this to the append-only scoring log
+resolve_event = None
+
+
+def cite_pass(item, phase: str, window, lines, score, scope, part0) -> None:
+    """A pass that can count toward a tick cites one new scoring event. It does not edit older events."""
+    if note_event is not None:
+        item.decision_support.append(note_event(item, phase, window, lines, score, scope, part0))
+        return
+    item.decision_support.append(support_record(window, "", list(lines), score, scope, part0))
+
+
 def note_scope_blocked(item, window, revision: str, score, scope, limits: dict) -> None:
     """Remember one own-window result that cleared the answer bar and sat under the scope gate.
     The same revision is kept once. This does not tick and does not set the offer by itself."""
@@ -860,8 +872,7 @@ def apply_parts(item, scores: dict, rev: str | None, limits: dict, evidence=None
         item.part_best[n] = max(item.part_best[n], score)
         if score >= bar and (rev is None or rev not in item.part_counted[n]):  # each evidence counts once,
             if n == 0 and rev is not None:
-                item.decision_support.append(support_record(
-                    window, rev, _inside_window(item, window, ids), score, scope, score))
+                cite_pass(item, "live", window, _inside_window(item, window, ids), score, scope, score)
             item.part_hits[n] += 1                                              # even when it comes back
             item.part_revs[n] = rev or ""
             if rev is not None:
@@ -931,8 +942,7 @@ def apply_scores(items: list, scores: dict, revisions: dict[str, str], limits: d
                 item.high_passes += 1                             # window closes back to it later
                 item.evidence_rev = rev
                 item.counted_revs.append(rev)
-                item.decision_support.append(support_record(
-                    window, rev, _inside_window(item, window, ids), answered, scope, None))
+                cite_pass(item, phase, window, _inside_window(item, window, ids), answered, scope, None)
             whole = item.high_passes >= limits["passes"] or answered >= bar + limits["strong_margin"]
         branch = "none"
         if several and parts_done:
@@ -949,11 +959,26 @@ def apply_scores(items: list, scores: dict, revisions: dict[str, str], limits: d
 
 
 def _copy_support(item) -> None:
-    """The singular decision fields are the last counted pass. decision_lines may be the union."""
+    """The singular decision fields are the last counted event. decision_lines may be the union."""
     support = list(getattr(item, "decision_support", None) or [])
     if not support:
         return
     last = support[-1]
+    if isinstance(last, int) and resolve_event is not None:
+        event = resolve_event(last)
+        if event is None:
+            return
+        item.decision_window = event.window
+        item.decision_rev = event.revision
+        item.decision_scope = event.scope
+        item.decision_part0 = event.part0
+        if event.score is not None:
+            item.decision_score = event.score
+        elif event.part0 is not None:
+            item.decision_score = event.part0
+        return
+    if not isinstance(last, dict):
+        return
     item.decision_window = last.get("window")
     item.decision_rev = last.get("revision")
     item.decision_scope = last.get("scope")
@@ -1034,7 +1059,12 @@ def apply_final_scores(items: list, scores: dict, limits: dict, sources: dict | 
         answered = scores.get(item.key, (None, None))[0]
         part0 = scores.get(part_key(item.key, 0), (None, None))[0] if scored_parts(item) else None
         entry = held.get(item.key)
-        window = entry.get("window") if isinstance(entry, dict) else None
+        window = None
+        if isinstance(entry, int) and resolve_event is not None:
+            event = resolve_event(entry)
+            window = event.window if event is not None else None
+        elif isinstance(entry, dict):
+            window = entry.get("window")
         ids = (sources or {}).get(item.key) or []
         span = len(ids) if isinstance(ids, list) else 0
         if item.key + "/scope" in scores and (scope is None or scope < limits.get("scope", DEFAULTS["scope"])):
@@ -1054,7 +1084,7 @@ def apply_final_scores(items: list, scores: dict, limits: dict, sources: dict | 
         would_tick = (several and parts_done) or (
             not several and answered is not None and answered >= bar_for(item, limits))
         if would_tick and answered_inside(item, inside or {}, limits):
-            if entry:
+            if isinstance(entry, int) or entry:
                 item.decision_support = [entry]
             item.decide("answered", "jev at stop", decision_score(item, answered))
             _copy_support(item)

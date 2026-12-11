@@ -73,7 +73,7 @@ class Item:
     decision_rev: str | None = None  # revision of that pass; never printed
     decision_scope: float | None = None
     decision_part0: float | None = None  # None on a single-line question
-    decision_support: list = field(default_factory=list)  # one record per counted pass
+    decision_support: list = field(default_factory=list)  # ids of the scoring events this tick rests on
 
     @property
     def answered(self) -> bool:

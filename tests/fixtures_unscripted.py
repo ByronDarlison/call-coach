@@ -55,3 +55,25 @@ def session(planned=45):
 def fill(s, last):
     s.lines = [turn(i, "Them", f"Turn {i} about the plan.") for i in range(last + 1)]
     return s
+
+
+def journey():
+    """One invented call: a short aside, a skipped-ahead question, a re-ask after another question,
+    a multi-line question answered on its first line, an answer volunteered before its question,
+    an answer after the cap, and Closing held until the nudge."""
+    lines = [
+        turn(0, "You", "Can you see my screen?"),
+        turn(1, "Them", "Twelve staff joined this year from the new office."),
+        turn(2, "You", "Where should the next workshop be held this spring?"),
+        turn(3, "You", "Who owns the weekly plan for the whole team?"),
+        turn(4, "You", "What did the launch change for the team this quarter?"),
+        turn(5, "Them", "The launch moved the core product and the team noticed first."),
+        turn(6, "You", "Who owns the weekly plan once that window has closed?"),
+        turn(7, "You", "How many staff joined this year from the new office?"),
+        turn(8, "You", "What budget was set for the launch and what was actually spent?"),
+        turn(9, "You", "Who should we hire for the new team?"),
+    ]
+    for n in range(10, 80):
+        lines.append(turn(n, "Them", f"Unrelated note {n} about the weather."))
+    lines.append(turn(80, "Them", "The hiring plan is one engineer for the new team."))
+    return lines

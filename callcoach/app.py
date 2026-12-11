@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import math
 import json
 import math
 import os
@@ -42,8 +43,9 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from . import closeout, focus, security, store
 from .audio import Pipeline, Segment
 from .review import DATE, answer_review, date_reviews, date_value, plan_review, plan_review_dates
+from . import jev as _jev
 from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
-                  score_names, scored_parts, scores_from_names, support_record, note_returned,
+                  score_names, scored_parts, scores_from_names, note_returned,
                   note_window_revision, offer_late, offer_scope_blocked, scope_blocked_ready, clear_scope_blocked,
                   thresholds, turns_json, by_hand, JEV_DECIDERS)
 from .doctor import model_path
@@ -149,6 +151,9 @@ class Session:
         self.closing_nudged = False
         self.shown_minute: int | None = None
         self.screen_notified: set[str] = set()  # listed questions already named in a screen-share notice
+        self.scoring_events: list = []  # append-only; numbers and ids, never edited during a call
+        self.scoring_index: dict = {}
+        self.scoring_seq = 0
 
     @property
     def running(self) -> bool:
@@ -1099,7 +1104,7 @@ def decide(items: list[Item], scores: dict, revisions: dict, evidence: list[dict
         if item.high_passes > passes or len(item.decision_support) > support_n:
             item.pass_lines.append(ids)  # every counted pass keeps its own evidence
         if item.status == "answered" and status != "answered":
-            union = [n for entry in item.decision_support for n in (entry.get("lines") or [])]
+            union = cited_lines(item)
             item.decision_lines = sorted(set(union) or {i for p in item.pass_lines + part_lines(item) for i in p} | set(ids))
     return changed
 
@@ -1429,66 +1434,161 @@ def settle_not_checked(open_: list[Item], final_complete: set[str]) -> None:
         item.not_checked = item.key not in checked
 
 
-SUPPORT_FIELDS = ("window", "revision", "lines", "score", "scope", "part0")
 OFF_TOPIC_COUNTS = ("tick_low_score", "tick_low_scope", "tick_outside_window", "tick_window_over_cap",
-                    "tick_no_support", "tick_missing_field", "tick_rev_mismatch", "tick_empty_lines")
+                    "tick_no_support", "tick_missing_field", "tick_rev_mismatch", "tick_empty_lines",
+                    "tick_inconsistent")
 
 
-def _window_had_revision(item, window, revision) -> bool:
-    """True when this revision was recorded for this window at a scoring event. The final window is not used."""
+@dataclass(frozen=True)
+class ScoringEvent:
+    """One scoring reply that could count toward a tick. Numbers and ids only. Never edited."""
+    id: int
+    key: str
+    phase: str
+    window: int | None
+    raw_start: int | None
+    raw_end: int | None
+    revision: str
+    lines: tuple[int, ...]
+    score: float | None
+    scope: float | None
+    part0: float | None
+
+
+def event_by_id(event_id: int) -> ScoringEvent | None:
+    index = getattr(session, "scoring_index", None) or {}
+    found = index.get(event_id)
+    return found if isinstance(found, ScoringEvent) else None
+
+
+def cited_lines(item: Item) -> list[int]:
+    """Line ids of the events this tick cites. decision_lines may be their union."""
+    found = []
+    for entry in item.decision_support or []:
+        event = event_by_id(entry) if isinstance(entry, int) else None
+        if event is not None:
+            found.extend(event.lines)
+    return found
+
+
+def _raw_bounds(item: Item, window) -> tuple[int | None, int | None]:
+    """The window as stored, before any cap is applied."""
     spans = getattr(item, "windows", None) or []
-    if not isinstance(window, int) or window < 0 or window >= len(spans) or not isinstance(revision, str) or not revision:
+    if not isinstance(window, int) or window < 0 or window >= len(spans):
+        return None, None
+    start, end = spans[window][0], spans[window][1]
+    start = start if isinstance(start, int) else None
+    end = end if isinstance(end, int) else None
+    return start, end
+
+
+def append_scoring_event(item: Item, phase: str, window, revision: str, lines, score, scope, part0) -> int:
+    """Append one event. The call never edits or removes an earlier event."""
+    if not hasattr(session, "scoring_events"):
+        session.scoring_events = []
+        session.scoring_index = {}
+        session.scoring_seq = 0
+    raw_start, raw_end = _raw_bounds(item, window)
+    session.scoring_seq = int(getattr(session, "scoring_seq", 0)) + 1
+    event = ScoringEvent(
+        id=session.scoring_seq,
+        key=str(item.key),
+        phase=phase if phase in ("live", "stop") else "live",
+        window=window if isinstance(window, int) else None,
+        raw_start=raw_start,
+        raw_end=raw_end,
+        revision=revision if isinstance(revision, str) else "",
+        lines=tuple(int(n) for n in lines if isinstance(n, int) and not isinstance(n, bool)),
+        score=score,
+        scope=scope,
+        part0=part0,
+    )
+    session.scoring_events.append(event)
+    session.scoring_index[event.id] = event
+    return event.id
+
+
+def log_scoring_event(item: Item, phase: str, window, lines, score, scope, part0) -> int:
+    """Record a reply. The revision is the revision of these line ids, computed now and stored with them."""
+    by_id = {line["id"]: line for line in session.lines if isinstance(line.get("id"), int)}
+    ordered = [by_id[n] for n in lines if isinstance(n, int) and not isinstance(n, bool) and n in by_id]
+    return append_scoring_event(item, phase, window, revision(ordered), lines, score, scope, part0)
+
+
+def _unit_number(value) -> bool:
+    """True for a finite number from 0 to 1. NaN, infinity, bool and None are not."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and 0 <= float(value) <= 1)
+
+
+def _event_agrees(event: ScoringEvent) -> bool:
+    """The revision and the line ids were recorded together: the revision is these lines, in this order."""
+    if not event.lines:
+        return event.revision == ""
+    by_id = {line["id"]: line for line in session.lines if isinstance(line.get("id"), int)}
+    if any(n not in by_id for n in event.lines):
         return False
-    had = (getattr(item, "window_revs", None) or {}).get(spans[window][0]) or []
-    return revision in had
+    return revision([by_id[n] for n in event.lines]) == event.revision
+
+
+def _same_value(left, right) -> bool:
+    if left is None or right is None:
+        return left is None and right is None
+    if isinstance(left, bool) or isinstance(right, bool):
+        return False
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return math.isfinite(left) and math.isfinite(right) and float(left) == float(right)
+    return left == right
+
+
+def _fields_match(item: Item, event: ScoringEvent) -> bool:
+    """The singular decision fields are the last cited event, not a later edit."""
+    return (_same_value(item.decision_window, event.window)
+            and _same_value(item.decision_rev, event.revision)
+            and _same_value(item.decision_scope, event.scope)
+            and _same_value(item.decision_part0, event.part0)
+            and _same_value(item.decision_score, event.score if event.score is not None else event.part0))
 
 
 def off_topic_tally(items: list[Item] | None = None) -> dict[str, int]:
-    """Count automatic ticks whose supporting passes do not each stand on their own window.
-    Each cause is counted once per tick, not once per entry. A revision is valid when the window
-    recorded it at scoring time. decision_lines may be the union."""
+    """Count automatic ticks that the scoring-event log does not support.
+    Each cause is counted once per tick. Values, lines and bounds come only from the cited events.
+    Two events from two windows are valid together. decision_lines may be their union."""
     counts = {name: 0 for name in OFF_TOPIC_COUNTS}
     for item in items if items is not None else session.items():
         if item.decided_by not in ("jev", "jev at stop"):
             continue
-        support = item.decision_support or []
-        if not support:
+        support = [entry for entry in (item.decision_support or []) if isinstance(entry, int)]
+        if not support or len(support) != len(item.decision_support or []):
             counts["tick_no_support"] += 1
             continue
         several = isinstance(item, Question) and item.parts_total > 0
         missing = empty = rev_bad = outside = over = low_score = low_scope = False
-        for entry in support:
-            if not isinstance(entry, dict) or any(name not in entry for name in SUPPORT_FIELDS):
+        last = None
+        for event_id in support:
+            event = event_by_id(event_id)
+            if event is None or event.key != str(item.key):
                 missing = True
+                rev_bad = True
                 continue
-            lines = entry.get("lines")
-            if not isinstance(lines, list) or not lines or any(not isinstance(n, int) for n in lines):
-                empty = True
-            window = entry.get("window")
-            spans = item.windows or []
-            if not isinstance(window, int) or window < 0 or window >= len(spans):
+            last = event
+            if event.scope is None or (several and event.part0 is None) or (not several and event.score is None):
                 missing = True
-                start = end = None
-            else:
-                start, end = spans[window]
-                bound = effective_window_end(start, end if isinstance(end, int) else None)
-                length = bound - start
-                if length > ASK_WINDOW_LINES:
-                    over = True
-                if not _window_had_revision(item, window, entry.get("revision")):
-                    rev_bad = True
-                if lines and start is not None and any(
-                        not isinstance(n, int) or n < start or n >= bound for n in lines):
-                    outside = True
-            score, scope, part0 = entry.get("score"), entry.get("scope"), entry.get("part0")
-            if several and part0 is None:
-                missing = True
-            elif several and (not isinstance(part0, (int, float)) or isinstance(part0, bool) or part0 < 0.45):
+            measure = event.part0 if several else event.score
+            if not _unit_number(measure) or float(measure or -1) < 0.45:
                 low_score = True
-            elif not several and (not isinstance(score, (int, float)) or isinstance(score, bool) or score < 0.45):
-                low_score = True
-            if not isinstance(scope, (int, float)) or isinstance(scope, bool) or scope < 0.5:
+            if not _unit_number(event.scope) or float(event.scope or -1) < 0.5:
                 low_scope = True
+            if not event.lines:
+                empty = True
+            else:
+                if not _event_agrees(event):
+                    rev_bad = True
+                if event.raw_start is None or any(not _line_inside_raw(event, n) for n in event.lines):
+                    outside = True
+            if isinstance(event.raw_start, int) and isinstance(event.raw_end, int):
+                if event.raw_end - event.raw_start > ASK_WINDOW_LINES:
+                    over = True
         if missing:
             counts["tick_missing_field"] += 1
         if empty:
@@ -1503,7 +1603,24 @@ def off_topic_tally(items: list[Item] | None = None) -> dict[str, int]:
             counts["tick_low_score"] += 1
         if low_scope:
             counts["tick_low_scope"] += 1
+        if last is not None and not _fields_match(item, last):
+            counts["tick_inconsistent"] += 1
     return counts
+
+
+def _line_inside_raw(event: ScoringEvent, line_id: int) -> bool:
+    """A line is inside the raw bounds recorded with the event. An open end has no upper bound here."""
+    if not isinstance(line_id, int) or isinstance(line_id, bool):
+        return False
+    if not isinstance(event.raw_start, int) or line_id < event.raw_start:
+        return False
+    if isinstance(event.raw_end, int) and line_id >= event.raw_end:
+        return False
+    return True
+
+
+_jev.note_event = log_scoring_event
+_jev.resolve_event = event_by_id
 
 
 def automatic_tick_counts(items: list[Item] | None = None) -> tuple[int, int]:
@@ -1853,14 +1970,20 @@ async def final_scores(timeout: float | None = None) -> str | None:
             several = bool(scored_parts(item))
             if several:
                 p0 = scores.get(part_key(item.key, 0), (None, None))[0]
-                if p0 is None or p0 <= (support.get(item.key) or {}).get("score", -1):
+                held_id = support.get(item.key)
+                held_event = event_by_id(held_id) if isinstance(held_id, int) else None
+                held_score = held_event.score if held_event is not None and held_event.score is not None else -1
+                if p0 is None or p0 <= held_score:
                     continue
-                support[item.key] = support_record(idx, win_rev, kept, p0, scope, p0)
+                support[item.key] = log_scoring_event(item, "stop", idx, kept, p0, scope, p0)
             else:
                 answered = scores.get(item.key, (None, None))[0]
-                if answered is None or answered <= (support.get(item.key) or {}).get("score", -1):
+                held_id = support.get(item.key)
+                held_event = event_by_id(held_id) if isinstance(held_id, int) else None
+                held_score = held_event.score if held_event is not None else -1
+                if answered is None or answered <= (held_score if held_score is not None else -1):
                     continue
-                support[item.key] = support_record(idx, win_rev, kept, answered, scope, None)
+                support[item.key] = log_scoring_event(item, "stop", idx, kept, answered, scope, None)
 
     tasks_ = [asyncio.create_task(run(*job)) for job in jobs]
     late: set = set()
@@ -1868,16 +1991,24 @@ async def final_scores(timeout: float | None = None) -> str | None:
         if tasks_:
             _, late = await asyncio.wait(tasks_, timeout=timeout)
     finally:  # cut short (a timeout, or Stop itself cancelled): stop what is left, keep what came back
+        abort = None
+        for task in tasks_:
+            if task.done() and not task.cancelled():
+                exc = task.exception()
+                if exc is not None and type(exc).__name__ == "ReplayAbort":
+                    abort = exc
         for t in tasks_:
             t.cancel()
         await asyncio.gather(*tasks_, return_exceptions=True)
+        if abort is not None:
+            raise abort
         apply_final_scores(open_, best, limits, source, inside, support)
         for item in session.questions:
             offer_scope_blocked(item, limits)
         settle_not_checked(open_, final_complete)
         for item in open_:
             if item.status == "answered":
-                union = [n for entry in item.decision_support for n in (entry.get("lines") or [])]
+                union = cited_lines(item)
                 if union:
                     item.decision_lines = sorted(set(union))
                 else:

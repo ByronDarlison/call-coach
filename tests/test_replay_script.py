@@ -261,6 +261,170 @@ class ReplayScriptTests(unittest.TestCase):
         names = {line.split()[1].split("=")[0] for line in reqs}
         self.assertEqual(names, {module._req_name(purpose) for purpose in module.KNOWN_PURPOSES})
 
+    def test_caps_cannot_rise_above_the_ceiling(self):
+        import os
+        module = load()
+        saved = {name: os.environ.get(name) for name in ("REPLAY_MAX_ATTEMPTS", "REPLAY_MAX_TOKENS")}
+        try:
+            os.environ["REPLAY_MAX_ATTEMPTS"] = "999999"
+            os.environ["REPLAY_MAX_TOKENS"] = "99999999"
+            module._apply_caps()
+            self.assertEqual(module.MAX_ATTEMPTS, 4000)
+            self.assertEqual(module.MAX_INPUT_TOKENS, 25000000)
+            os.environ["REPLAY_MAX_ATTEMPTS"] = "10"
+            os.environ["REPLAY_MAX_TOKENS"] = "100"
+            module._apply_caps()
+            self.assertEqual(module.MAX_ATTEMPTS, 10)
+            self.assertEqual(module.MAX_INPUT_TOKENS, 100)
+            os.environ["REPLAY_MAX_ATTEMPTS"] = "0"
+            module._apply_caps()
+            self.assertEqual(module.MAX_ATTEMPTS, 0)
+            os.environ["REPLAY_MAX_ATTEMPTS"] = "nope"
+            module._apply_caps()
+            self.assertEqual(module.MAX_ATTEMPTS, 4000)
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            module._apply_caps()
+
+    def test_token_and_missing_usage_stop_at_the_limit(self):
+        module = load()
+        module._settings_before = "ready"
+        module.MAX_ATTEMPTS = 4000
+        module.MAX_INPUT_TOKENS = 25000000
+
+        def jev(tokens, missing):
+            stats = type("S", (), {"input_tokens": tokens, "missing_usage": missing})()
+            return type("J", (), {"stats": stats})()
+
+        module._attempts = 0
+        module._check_caps(jev(24999999, 49))
+        module._attempts = 0
+        with self.assertRaises(module.ReplayAbort):
+            module._check_caps(jev(25000000, 0))
+        module._attempts = 0
+        with self.assertRaises(module.ReplayAbort):
+            module._check_caps(jev(0, 50))
+
+    def test_settings_must_be_hashed_before_a_request(self):
+        module = load()
+        module._settings_before = None
+        with self.assertRaises(module.ReplayAbort):
+            module._require_settings()
+        module._settings_before = "ready"
+        module._require_settings()
+
+    def test_stop_abort_ends_the_run(self):
+        result = run(state(), env={"CALL_COACH_REPLAY_STUB": "abort"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("RESULT ABORT", result.stdout)
+        self.assertNotIn("RESULT PASS", result.stdout)
+
+    def test_reset_clears_nested_followups(self):
+        from callcoach import app
+        from callcoach.questions import Followup, Question
+        module = load()
+        parent = Question(number=1, text="Who owns the weekly plan?", section="Opening")
+        child = Followup(text="What did you mean by that?", key_="1.1")
+        child.status = "answered"
+        child.manual = True
+        child.decided_by = "you"
+        child.decision_lines = [1]
+        child.windows = [[0, 1]]
+        parent.followups.append(child)
+        app.session = app.Session()
+        app.session.questions = [parent]
+        app.session.scoring_events = [object()]
+        module._reset(app, [parent])
+        self.assertEqual(child.status, "open")
+        self.assertFalse(child.manual)
+        self.assertIsNone(child.decided_by)
+        self.assertEqual(child.decision_lines, [])
+        self.assertEqual(child.windows, [])
+        self.assertEqual(app.session.scoring_events, [])
+
+    def test_main_is_not_pass_when_a_mandatory_gate_fails(self):
+        import logging
+        import os
+        from callcoach.questions import Question
+        module = load()
+        captured = []
+        original = module.emit
+
+        def wrapped(line):
+            captured.append(line)
+            original(line)
+
+        module.emit = wrapped
+        saved_env = {name: os.environ.get(name) for name in (
+            "CALL_COACH_HOME", "CALL_COACH_CLIENTS_DIR", "CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+
+        def install(mutate):
+            async def fake(app_, state, planned, traced):
+                question = Question(number=1, text="Who owns the weekly plan?", section="Opening")
+                app_.session = app_.Session()
+                app_.session.questions = [question]
+                question.windows = [[0, 1]]
+
+                class Jev:
+                    def usage(self):
+                        return {"attempts": 1, "requests": 1, "failed": 0, "missing_usage": 0,
+                                "input_tokens": 0, "output_tokens": 0, "by_purpose": {},
+                                "estimated_cost_usd": 0}
+
+                app_.jev = Jev()
+                stats = {"generic": {"listed": 0, "followup": 0, "offlist": 0},
+                         "closing_before": 0, "settings_loaded": 1}
+                mutate(app_, stats)
+                return stats
+
+            module._run = fake
+
+        try:
+            with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
+                path = Path(folder) / "state.json"
+                path.write_text(json.dumps(state()), encoding="utf-8")
+                config = Path(folder) / "config.json"
+                config.write_text("{}\n", encoding="utf-8")
+                os.environ["CALL_COACH_CONFIG"] = str(config)
+                os.environ["CALL_COACH_REPLAY_STUB"] = "1"
+                cases = {
+                    "baseline": lambda app_, stats: None,
+                    "generic": lambda app_, stats: stats["generic"].__setitem__("listed", 1),
+                    "closing": lambda app_, stats: stats.__setitem__("closing_before", 1),
+                    "config": lambda app_, stats: config.write_text("{}\n ", encoding="utf-8"),
+                    "state": lambda app_, stats: path.write_text(path.read_text(encoding="utf-8") + "\n",
+                                                                encoding="utf-8"),
+                    "dropped": lambda app_, stats: module.emit("not-allowlisted"),
+                    "tally": lambda app_, stats: (
+                        setattr(app_.session.questions[0], "status", "answered"),
+                        setattr(app_.session.questions[0], "decided_by", "jev"),
+                    ),
+                }
+                results = {}
+                for name, mutate in cases.items():
+                    if name == "config":
+                        config.write_text("{}\n", encoding="utf-8")
+                    captured.clear()
+                    install(mutate)
+                    code = module.main([str(path), "--planned-minutes", "30"])
+                    results[name] = (code, [line for line in captured if line.startswith("RESULT")])
+                self.assertEqual(results["baseline"][1], ["RESULT PASS"], results)
+                for name in ("generic", "closing", "config", "state", "dropped", "tally"):
+                    self.assertNotIn("RESULT PASS", results[name][1], name)
+                    self.assertNotEqual(results[name][0], 0, name)
+        finally:
+            module.emit = original
+            logging.disable(logging.NOTSET)
+            for name, value in saved_env.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
 
 if __name__ == "__main__":
     unittest.main()
