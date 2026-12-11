@@ -56,6 +56,14 @@ It reports the permissions, the microphones, and listens for five seconds to pro
 
 In Chrome you can install the page as an app (the install icon in the address bar). Choose your questions file, pick your microphone and the call's app, put on headphones and press Start. Start returns only once audio and transcription are really working, or says exactly what is wrong.
 
+## Spoken live test
+
+`call-coach live-test` checks the running copy with invented words. It speaks three short questions through the speakers you name and plays three answers from a small helper app, then prints each step and either `LIVE TEST PASS` or `LIVE TEST FAIL`. It refuses before any sound when Call Coach is not idle, not reachable, in test mode, or the chosen microphone is already in use. It puts back the microphone, the captured app and the speaker volume, and it removes only the call it created. Answers play through the Mac's current default output, so that output should be the headset.
+
+    call-coach live-test --speakers "Mac mini Speakers" --mic "MX Brio" --volume 0.85
+
+`--you-voice` and `--them-voice` choose the voices (Samantha and Alex by default). The installer builds the helper. If that app is missing, the command builds it with swiftc.
+
 ## Review a call
 
 Open **Scoring evidence** beside an automatic tick to see timestamped excerpts from the turns used in scoring. The excerpts come from the scoring window and can include surrounding context. The checklist and saved results show known parts that still need confirmation. For explicit conversation-count questions, the evidence must contain a completed conversation count or a direct count in response to the question. Outreach totals and bookings cannot satisfy that check. Old automatic checkmarks without that evidence show **Needs confirmation** when reopened.

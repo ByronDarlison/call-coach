@@ -1,0 +1,343 @@
+"""Spoken live-test command, with fakes for the service, the helper and say. No sound and no network."""
+
+import io
+import json
+import shutil
+import unittest
+from pathlib import Path
+
+from callcoach import livetest, store
+
+OUR = "20261211-150000-abc123"
+OTHER = "20260101-120000-ffffff"
+MIC_ID = "mic-brio-uid"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class FakeSay:
+    def __init__(self, events: list) -> None:
+        self.events = events
+        self.available_calls = 0
+
+    def available(self, name: str) -> bool:
+        self.available_calls += 1
+        return True
+
+    def speak(self, text: str, device_name: str, voice: str) -> None:
+        self.events.append("speak")
+        self.service.on_speak()
+
+    def write(self, text: str, path: Path, voice: str) -> None:
+        self.events.append("write")
+        Path(path).write_bytes(b"AIFF")
+
+
+class FakeSpeaker:
+    def __init__(self, events: list) -> None:
+        self.events = events
+        self.level = 0.25
+        self.changed: list[float] = []
+        self.plays: list[Path] = []
+        self.launched = False
+        self.quit_called = False
+        self.mic_checks = 0
+        self.busy_mic = False
+
+    def ensure(self) -> str | None:
+        return None
+
+    def mic_in_use(self, name: str) -> str:
+        self.mic_checks += 1
+        return "yes" if self.busy_mic else "no"
+
+    def volume(self, name: str, new: float | None = None) -> float | None:
+        if new is None:
+            return self.level
+        self.changed.append(new)
+        self.level = new
+        return new
+
+    def launch(self, folder: Path) -> None:
+        self.launched = True
+
+    def play(self, folder: Path, audio: Path) -> None:
+        self.events.append("play")
+        self.plays.append(audio)
+        self.service.on_play()
+
+    def quit(self, folder: Path | None) -> None:
+        self.quit_called = True
+
+
+class FakeService:
+    def __init__(self, speaker: FakeSpeaker, say: FakeSay) -> None:
+        self.speaker = speaker
+        self.say = say
+        speaker.service = self
+        say.service = self
+        self.call_id = None
+        self.state = "idle"
+        self.next = None
+        self.loaded = None
+        self.asked: set[int] = set()
+        self.ticked: set[int] = set()
+        self.heard: list[str] = []
+        self.foreign = False
+        self.defer_foreign = False
+        self.arm_foreign = False
+        self.stops: list[str] = []
+        self.device_posts: list[dict] = []
+        self.mic = None
+        self.app = None
+        self.dev_status = 404
+
+    def on_speak(self) -> None:
+        self.heard.append("You")
+        number = len([item for item in self.heard if item == "You"])
+        self.asked.add(number)
+        self.next = number + 1 if number < 3 else None
+
+    def on_play(self) -> None:
+        self.heard.append("Them")
+        number = len([item for item in self.heard if item == "Them"])
+        self.ticked.add(number)
+        if number == 1 and self.arm_foreign:
+            self.defer_foreign = True
+
+    def snapshot(self, foreign: bool = False) -> dict:
+        if foreign:
+            return {"call_id": OTHER, "running": True, "state": "listening",
+                    "file": "other-questions.md", "questions": [], "next": {"key": "1", "by": "order"}}
+        questions = []
+        for number in (1, 2, 3):
+            answered = number in self.ticked
+            questions.append({"number": number, "key": str(number), "asked": number in self.asked,
+                              "answered": answered, "status": "answered" if answered else "open"})
+        nxt = None if self.next is None else {"key": str(self.next), "by": "order"}
+        return {"call_id": self.call_id, "running": self.state == "listening", "state": self.state,
+                "file": self.loaded, "questions": questions, "next": nxt}
+
+    def transcript(self) -> str:
+        body = "\n".join(f"**{speaker}** (0:00): line" for speaker in self.heard)
+        return "# Practice checklist: transcript\n\n" + (body + "\n" if body else "")
+
+    def tool(self, name: str, arguments: dict | None = None):
+        if name == "get_session":
+            if self.defer_foreign:
+                self.defer_foreign = False
+                self.foreign = True
+                return self.snapshot(False)
+            return self.snapshot(self.foreign)
+        if name == "get_transcript":
+            return self.transcript()
+        if name == "load_questions_file":
+            self.loaded = arguments["path"]
+            return "Loaded 3 questions from the invented file."
+        if name == "start_call":
+            self.call_id = OUR
+            self.state = "listening"
+            self.next = 1
+            return {"state": "listening", "call_id": OUR}
+        if name == "stop_call":
+            self.stops.append(self.call_id)
+            self._save()
+            self.state = "saved"
+            return {"state": "saved", "call_id": self.call_id, "saved": self.saved}
+        raise AssertionError(name)
+
+    def _save(self) -> None:
+        folder = store.call_dir(self.call_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "results.json").write_text(json.dumps({
+            "call_id": self.call_id, "questions_path": self.loaded}), encoding="utf-8")
+        (folder / "transcript.md").write_text("private transcript\n", encoding="utf-8")
+        (folder / "results.md").write_text("private results\n", encoding="utf-8")
+        root = Path(self.loaded).parent
+        transcript = root / "questions-stamp-transcript.md"
+        results = root / "questions-stamp-results.md"
+        transcript.write_text("beside transcript\n", encoding="utf-8")
+        results.write_text("beside results\n", encoding="utf-8")
+        self.saved = [str(transcript), str(results)]
+        existing = [entry for entry in store.read_index()
+                    if not (isinstance(entry, dict) and entry.get("id") == self.call_id)]
+        existing.append({"id": self.call_id, "title": "Practice checklist", "started": "2026-12-11T15:00:00",
+                         "questions": self.loaded, "folder": str(folder),
+                         "transcript": str(transcript), "results": str(results)})
+        store.write_atomic(store.CALLS_INDEX, json.dumps(existing, indent=1))
+
+    def page(self, method: str, path: str, body: dict | None = None):
+        if path == "/api/dev-line" and method == "POST":
+            return self.dev_status, {}
+        if path == "/api/devices" and method == "GET":
+            apps = [{"id": livetest.BUNDLE, "name": "CCSpeaker"}] if self.speaker.launched else []
+            return 200, {"ok": True, "mics": [{"id": MIC_ID, "name": "MX Brio"}],
+                         "mic": self.mic, "apps": apps, "app": self.app}
+        if path == "/api/device" and method == "POST":
+            self.device_posts.append(dict(body or {}))
+            if body is not None:
+                if "mic" in body:
+                    self.mic = body["mic"]
+                if "app" in body:
+                    self.app = body["app"]
+            return 200, {"ok": True, "result": None}
+        return 500, {"ok": False}
+
+    def close(self) -> None:
+        return None
+
+
+class LiveTestTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.events: list[str] = []
+        self.speaker = FakeSpeaker(self.events)
+        self.say = FakeSay(self.events)
+        self.service = FakeService(self.speaker, self.say)
+        self.clock = Clock()
+        self.out = io.StringIO()
+        self.improvements = store.SUPPORT / "improvements.json"
+        self.saved_improvements = self.improvements.read_text(encoding="utf-8") if self.improvements.is_file() else None
+        self.index_bytes = store.CALLS_INDEX.read_text(encoding="utf-8") if store.CALLS_INDEX.is_file() else None
+        other = store.call_dir(OTHER)
+        self.other_existed = other.exists()
+        other.mkdir(parents=True, exist_ok=True)
+        (other / "keep.txt").write_text("keep\n", encoding="utf-8")
+        calls = [entry for entry in store.read_index() if not (isinstance(entry, dict) and entry.get("id") == OTHER)]
+        calls.append({"id": OTHER, "title": "Other", "started": "2026-01-01T12:00:00",
+                      "questions": "other-questions.md", "folder": str(other),
+                      "transcript": "other-transcript", "results": "other-results"})
+        store.write_atomic(store.CALLS_INDEX, json.dumps(calls, indent=1))
+        self.before_index = store.read_index()
+        self.before_folders = self._folders()
+
+    def tearDown(self) -> None:
+        folder = store.SUPPORT / "calls" / OUR
+        if folder.exists():
+            shutil.rmtree(folder)
+        other = store.SUPPORT / "calls" / OTHER
+        if other.exists() and not self.other_existed:
+            shutil.rmtree(other)
+        if self.index_bytes is None:
+            if store.CALLS_INDEX.exists():
+                store.CALLS_INDEX.unlink()
+        else:
+            store.CALLS_INDEX.write_text(self.index_bytes, encoding="utf-8")
+        if self.saved_improvements is None:
+            if self.improvements.exists():
+                self.improvements.unlink()
+        else:
+            self.improvements.write_text(self.saved_improvements, encoding="utf-8")
+
+    def _folders(self) -> set[str]:
+        calls = store.SUPPORT / "calls"
+        if not calls.is_dir():
+            return set()
+        return {path.name for path in calls.iterdir() if path.is_dir()}
+
+    def _run(self) -> int:
+        return livetest.main(
+            ["--speakers", "Mac mini Speakers", "--mic", "MX Brio", "--volume", "0.85"],
+            service=self.service, speaker=self.speaker, say=self.say,
+            clock=self.clock, sleep=self.clock.sleep, out=self.out)
+
+    def test_pass_restores_settings_and_removes_only_its_call(self) -> None:
+        for line in livetest.QUESTION_LINES:
+            self.assertGreaterEqual(len(line.split()), 7)
+        self.assertEqual(len(livetest.ANSWERS), 3)
+        self.improvements.write_text(json.dumps({
+            "transcription-gap": {"occurrences": {OUR: "one invented note", OTHER: "keep this"}}
+        }), encoding="utf-8")
+        code = self._run()
+        text = self.out.getvalue()
+        lines = text.splitlines()
+        self.assertEqual(lines, [
+            "PREFLIGHT PASS",
+            "STEP 1/6 speaker=You heard=You ticks=none hint=Next in order ask-next=1 PASS",
+            "STEP 2/6 speaker=Them heard=Them ticks=1 hint=Next in order ask-next=2 PASS",
+            "STEP 3/6 speaker=You heard=You ticks=1 hint=Next in order ask-next=2 PASS",
+            "STEP 4/6 speaker=Them heard=Them ticks=1,2 hint=Next in order ask-next=3 PASS",
+            "STEP 5/6 speaker=You heard=You ticks=1,2 hint=Next in order ask-next=3 PASS",
+            "STEP 6/6 speaker=Them heard=Them ticks=1,2,3 hint=none ask-next=none PASS",
+            "LIVE TEST PASS",
+            "settings restored yes; test call removed yes",
+        ])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.events, ["write", "write", "write", "speak", "play", "speak", "play", "speak", "play"])
+        self.assertEqual(self.service.stops, [OUR])
+        self.assertEqual(self.service.device_posts, [
+            {"mic": MIC_ID, "app": livetest.BUNDLE},
+            {"mic": None, "app": None},
+        ])
+        self.assertIsNone(self.service.mic)
+        self.assertIsNone(self.service.app)
+        self.assertEqual(self.speaker.level, 0.25)
+        self.assertEqual(self.speaker.changed, [0.85, 0.25])
+        self.assertNotIn(OUR, [entry.get("id") for entry in store.read_index()])
+        self.assertIn(OTHER, [entry.get("id") for entry in store.read_index()])
+        self.assertEqual(self.before_index, store.read_index())
+        self.assertNotIn(OUR, self._folders())
+        self.assertEqual(self.before_folders, self._folders())
+        self.assertEqual((store.call_dir(OTHER) / "keep.txt").read_text(encoding="utf-8"), "keep\n")
+        findings = json.loads(self.improvements.read_text(encoding="utf-8"))
+        occurrences = findings["transcription-gap"]["occurrences"]
+        self.assertNotIn(OUR, occurrences)
+        self.assertEqual(occurrences[OTHER], "keep this")
+        self.assertNotIn("meeting", text)
+        self.assertNotIn(MIC_ID, text)
+        self.assertNotIn(OUR, text)
+        self.assertTrue(self.service.loaded)
+        self.assertNotIn(str(Path(self.service.loaded).parent), text)
+
+    def test_busy_refuses_before_sound_or_settings(self) -> None:
+        self.service.state = "listening"
+        code = self._run()
+        text = self.out.getvalue()
+        self.assertEqual(code, 2)
+        self.assertEqual(text.splitlines(), [
+            "REFUSED: Call Coach is not idle.",
+            "settings restored yes; test call removed yes",
+        ])
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.say.available_calls, 0)
+        self.assertEqual(self.speaker.mic_checks, 0)
+        self.assertEqual(self.speaker.changed, [])
+        self.assertFalse(self.speaker.launched)
+        self.assertEqual(self.service.device_posts, [])
+        self.assertEqual(self.service.stops, [])
+        self.assertEqual(self.speaker.level, 0.25)
+        self.assertEqual(self.before_index, store.read_index())
+
+    def test_foreign_call_stops_nothing_and_restores(self) -> None:
+        self.service.arm_foreign = True
+        code = self._run()
+        text = self.out.getvalue()
+        self.assertEqual(code, 1)
+        self.assertEqual(text.splitlines()[:3], [
+            "PREFLIGHT PASS",
+            "STEP 1/6 speaker=You heard=You ticks=none hint=Next in order ask-next=1 PASS",
+            "STEP 2/6 speaker=Them heard=Them ticks=1 hint=Next in order ask-next=2 PASS",
+        ])
+        self.assertEqual(text.splitlines()[-2:], [
+            "LIVE TEST FAIL: step 3 a different call appeared",
+            "settings restored yes; test call removed no",
+        ])
+        self.assertNotIn("LIVE TEST PASS", text)
+        self.assertEqual(self.events, ["write", "write", "write", "speak", "play"])
+        self.assertEqual(self.service.stops, [])
+        self.assertIsNone(self.service.mic)
+        self.assertIsNone(self.service.app)
+        self.assertEqual(self.speaker.level, 0.25)
+        self.assertEqual(self.speaker.changed, [0.85, 0.25])
+        self.assertEqual(self.before_index, store.read_index())
+        self.assertEqual((store.call_dir(OTHER) / "keep.txt").read_text(encoding="utf-8"), "keep\n")
+        self.assertNotIn(OUR, text)
+        self.assertNotIn(MIC_ID, text)
