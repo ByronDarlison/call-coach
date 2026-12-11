@@ -4,42 +4,43 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 
 ## Fixes
 
-- [ ] A. Ask next is the earliest open question not yet asked, in list order. `callcoach/app.py` `Session.next_item`. `tests/test_unscripted.py` `test_earliest_open_after_out_of_order`, `test_back_badge`.
-- [ ] A. Closing guard while a length is set, two sections exist, and the nudge has not fired. Same method. `test_closing_wait_before_nudge`, `test_closing_after_nudge`, `test_no_length_no_guard`.
-- [ ] A. A jump stays at 0.85 and 0.3, never into the guarded Closing section, and never onto `early_answer`. `test_jump_never_into_guarded_closing`.
-- [ ] A. Closing guard also drops an override or a queued pick. `test_override_into_closing_skipped_before_nudge`, `test_queue_into_closing_skipped_before_nudge`.
-- [ ] B. `generic_turn` blocks the main path, the retry path, and the re-ask path. `callcoach/app.py` `classify_interviewer`, `find_reask`. `test_generic_aside_no_retry_no_reask_call`, `test_generic_aside_never_matches_main_path`.
-- [ ] B. A distant match needs 0.9 and a margin of 0.3. A rejected match is unclear, not off-list. `test_distant_match_needs_0_9_and_0_3`, `test_rejected_match_is_unclear_not_off_list`.
-- [ ] D. One window per ask. A re-ask inside an open window does not open another. A re-ask after another question, or after 60 lines, does. `Session.windows`. `test_separate_windows_per_ask`, `test_reask_inside_open_window_one_window`, `test_reask_after_other_question_new_window`, `test_reask_after_cap_new_window`, `test_late_reask_window_excludes_intervening_lines`, `test_window_cap_60`.
-- [ ] C. A question with several lines ticks when part 0 is covered. Other lines never block. `part_share` is ignored. `callcoach/jev.py` `apply_parts`, `apply_scores`. `test_first_line_ticks_multiline`, `test_sub_items_cannot_tick_without_part0`, `test_single_line_still_0_45`, `test_parts_state_snapshot`.
-- [ ] E. Evidence outside a question's own windows sets `early_answer` and does not tick. A hand tick clears it. Old saves keep `jev, answered elsewhere`. `test_early_answer_flag_no_tick`, `test_early_answer_cleared_by_hand_tick`, `test_stop_elsewhere_becomes_early_answer`, `test_old_state_without_new_fields_loads`.
-- [ ] Not checked. An open window shows nothing. Three failures on a closed window show the row tag and do not change the status line. A later complete result clears it. A partial reply is not usable. A low complete result shows no words. Stop sets the tag and the status sentence. `test_open_window_failure_shows_nothing`, `test_closed_window_three_failures_not_checked`, `test_partial_reply_is_not_usable`, `test_later_complete_result_clears`, `test_stop_failure_sets_not_checked_and_status`, `test_low_complete_result_no_words`, `test_not_checked_on_failed_final`.
-- [ ] Diagnostics. `raw_best` and `scope_best` are recorded before the scope gate. `decision_support` binds each counted pass to its window, revision, lines, score, scope, and part 0. `test_scope_low_records_raw_best`.
-- [ ] Off-topic oracle. Each support entry is checked on its own. The earlier counterexample fails. A revision mismatch fails. Empty evidence lines fail. Two good windows pass even when `decision_lines` is their union. `test_offtopic_predicates_counted`, `test_revision_mismatch_fails_off_topic`, `test_empty_support_lines_fail_off_topic`, `test_two_window_tick_checks_both_passes`, `test_tick_without_supporting_evidence_fails`.
-- [ ] Trace hook. `jev.trace` stays None. Calls use keyword arguments, numbers and fixed words only, and swallow exceptions. `test_trace_hook_numbers_only`, `test_app_never_sets_trace`, `test_trace_lines_match_allowlist`.
-- [ ] Replay script. `scripts/replay_call.py`. Read-only state, temporary home, output allowlist, caps, no questions file. `tests/test_replay_script.py`.
-- [ ] Page words. `callcoach/static/index.html` uses `textContent` for the new labels. No `innerHTML`.
-- [ ] README describes the changed Ask next, windows, first-line tick, and early-answer behaviour.
+- [x] A. Ask next is the earliest open question not yet asked, in list order. `callcoach/app.py` `Session.next_item`. `tests/test_unscripted.py` `test_earliest_open_after_out_of_order`, `test_back_badge`.
+- [x] A. Closing guard while a length is set, two sections exist, and the nudge has not fired. Same method. `test_closing_wait_before_nudge`, `test_closing_after_nudge`, `test_no_length_no_guard`.
+- [x] A. A jump stays at 0.85 and 0.3, never into the guarded Closing section, and never onto `early_answer`. `test_jump_never_into_guarded_closing`.
+- [x] A. Closing guard also drops an override or a queued pick. `test_override_into_closing_skipped_before_nudge`, `test_queue_into_closing_skipped_before_nudge`.
+- [x] B. `generic_turn` blocks the main path, the retry path, and the re-ask path. `callcoach/app.py` `classify_interviewer`, `find_reask`. `test_generic_aside_no_retry_no_reask_call`, `test_generic_aside_never_matches_main_path`.
+- [x] B. A distant match needs 0.9 and a margin of 0.3. A rejected match is unclear, not off-list. `test_distant_match_needs_0_9_and_0_3`, `test_rejected_match_is_unclear_not_off_list`.
+- [x] D. One window per ask. A re-ask inside an open window does not open another. A re-ask after another question, or after 60 lines, does. `Session.windows`. `test_separate_windows_per_ask`, `test_reask_inside_open_window_one_window`, `test_reask_after_other_question_new_window`, `test_reask_after_cap_new_window`, `test_late_reask_window_excludes_intervening_lines`, `test_window_cap_60`.
+- [x] C. A question with several lines ticks when part 0 is covered. Other lines never block. `part_share` is ignored. `callcoach/jev.py` `apply_parts`, `apply_scores`. `test_first_line_ticks_multiline`, `test_sub_items_cannot_tick_without_part0`, `test_single_line_still_0_45`, `test_parts_state_snapshot`.
+- [x] E. Evidence outside a question's own windows sets `early_answer` and does not tick. A hand tick clears it. Old saves keep `jev, answered elsewhere`. `test_early_answer_flag_no_tick`, `test_early_answer_cleared_by_hand_tick`, `test_stop_elsewhere_becomes_early_answer`, `test_old_state_without_new_fields_loads`.
+- [x] Not checked. An open window shows nothing. Three failures on a closed window show the row tag and do not change the status line. A later complete result clears it. A partial reply is not usable. A low complete result shows no words. Stop sets the tag and the status sentence. `test_open_window_failure_shows_nothing`, `test_closed_window_three_failures_not_checked`, `test_partial_reply_is_not_usable`, `test_later_complete_result_clears`, `test_stop_failure_sets_not_checked_and_status`, `test_low_complete_result_no_words`, `test_not_checked_on_failed_final`.
+- [x] Diagnostics. `raw_best` and `scope_best` are recorded before the scope gate. `decision_support` binds each counted pass to its window, revision, lines, score, scope, and part 0. `test_scope_low_records_raw_best`.
+- [x] Off-topic oracle. Each support entry is checked on its own. The earlier counterexample fails. A revision mismatch fails. Empty evidence lines fail. Two good windows pass even when `decision_lines` is their union. `test_offtopic_predicates_counted`, `test_revision_mismatch_fails_off_topic`, `test_empty_support_lines_fail_off_topic`, `test_two_window_union_is_valid`, `test_two_window_tick_checks_both_passes`, `test_tick_without_supporting_evidence_fails`.
+- [x] Trace hook. `jev.trace` stays None. Calls use keyword arguments, numbers and fixed words only, and swallow exceptions. `test_trace_hook_numbers_only`, `test_app_never_sets_trace`, `test_trace_lines_match_allowlist`.
+- [x] Replay script. `scripts/replay_call.py`. Read-only state, temporary home, output allowlist, caps, no questions file. `tests/test_replay_script.py`.
+- [x] Page words. `callcoach/static/index.html` uses `textContent` for the new labels. No `innerHTML`.
+- [x] README describes the changed Ask next, windows, first-line tick, and early-answer behaviour.
+- [x] Injection line and the other speaker. `test_injection_line_cannot_tick_or_steer`, `test_other_speaker_never_marks_a_question_asked`.
 
 ## Test groups named by the card
 
-- [ ] Queue order, including out-of-order asks and the back badge. `tests/test_unscripted.py`.
-- [ ] Retry matching and the short-turn guard. `tests/test_unscripted.py`.
-- [ ] Per-ask windows and the 60-line cap. `tests/test_unscripted.py`.
-- [ ] Multipart scoring on part 0. `tests/test_unscripted.py`.
-- [ ] Early evidence and the hand tick. `tests/test_unscripted.py`.
-- [ ] Final scoring, not checked, and the status sentence. `tests/test_unscripted.py`.
-- [ ] Closing guard, including overrides and the queue. `tests/test_unscripted.py`.
-- [ ] One invented transcript with the named shapes. `tests/fixtures_unscripted.py`.
-- [ ] Existing order, re-ask, answer timing, scoring cache, planned length, and screen share suites still pass. `tests/test_core.py`, `tests/test_reask_and_parts.py`, `tests/test_answer_timing.py`, `tests/test_scoring_cache.py`, `tests/test_planned_length.py`, `tests/test_screen_share.py`.
-- [ ] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`.
+- [x] Queue order, including out-of-order asks and the back badge. `tests/test_unscripted.py`.
+- [x] Retry matching and the short-turn guard. `tests/test_unscripted.py`.
+- [x] Per-ask windows and the 60-line cap. `tests/test_unscripted.py`.
+- [x] Multipart scoring on part 0. `tests/test_unscripted.py`.
+- [x] Early evidence and the hand tick. `tests/test_unscripted.py`.
+- [x] Final scoring, not checked, and the status sentence. `tests/test_unscripted.py`.
+- [x] Closing guard, including overrides and the queue. `tests/test_unscripted.py`.
+- [x] One invented transcript with the named shapes. `tests/fixtures_unscripted.py`.
+- [x] Existing order, re-ask, answer timing, scoring cache, planned length, and screen share suites still pass. `tests/test_core.py`, `tests/test_reask_and_parts.py`, `tests/test_answer_timing.py`, `tests/test_scoring_cache.py`, `tests/test_planned_length.py`, `tests/test_screen_share.py`.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 341 tests, OK.
 
 ## Gates this session can prove
 
-- [ ] Public synthetic coverage on invented data.
-- [ ] No new `innerHTML`, `insertAdjacentHTML`, or `outerHTML` in `callcoach/static/index.html`.
-- [ ] `SCORING_VERSION` is `2026-12-11.1`.
-- [ ] No new endpoint, dependency, or stored file.
+- [x] Public synthetic coverage on invented data.
+- [x] No new `innerHTML`, `insertAdjacentHTML`, or `outerHTML` in `callcoach/static/index.html`. The grep returned no lines.
+- [x] `SCORING_VERSION` is `2026-12-11.1`.
+- [x] No new endpoint, dependency, or stored file.
 
 ## Gates this session cannot prove
 
