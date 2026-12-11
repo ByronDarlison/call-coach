@@ -2,6 +2,7 @@
 
 import io
 import json
+import logging
 import shutil
 import unittest
 from pathlib import Path
@@ -194,6 +195,20 @@ class FakeService:
 
     def close(self) -> None:
         return None
+
+
+class LibraryLogTests(unittest.TestCase):
+    def test_live_test_silences_http_logs(self) -> None:
+        saved = {name: logging.getLogger(name).level for name in ("httpx", "httpcore", "mcp")}
+        try:
+            for name in saved:
+                logging.getLogger(name).setLevel(logging.INFO)
+            livetest.silence_library_logs()
+            for name in saved:
+                self.assertGreaterEqual(logging.getLogger(name).level, logging.WARNING)
+        finally:
+            for name, level in saved.items():
+                logging.getLogger(name).setLevel(level)
 
 
 class LiveTestTests(unittest.TestCase):

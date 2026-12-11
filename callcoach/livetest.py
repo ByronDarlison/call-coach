@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import math
 import os
 import re
@@ -921,8 +922,15 @@ class LiveRun:
         return self.code
 
 
+def silence_library_logs() -> None:
+    """Keep the live-test printout to the step lines. httpx logs every MCP call at INFO."""
+    for name in ("httpx", "httpcore", "mcp"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 def main(argv: list[str] | None = None, service=None, speaker=None, say=None,
          clock=None, sleep=None, out=None) -> int:
+    silence_library_logs()
     opts = parse_args(sys.argv[2:] if argv is None else argv)
     own_service = service is None
     if service is None:
