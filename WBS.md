@@ -33,7 +33,7 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 - [x] Closing guard, including overrides and the queue. `tests/test_unscripted.py`.
 - [x] One invented transcript with the named shapes. `tests/fixtures_unscripted.py`.
 - [x] Existing order, re-ask, answer timing, scoring cache, planned length, and screen share suites still pass. `tests/test_core.py`, `tests/test_reask_and_parts.py`, `tests/test_answer_timing.py`, `tests/test_scoring_cache.py`, `tests/test_planned_length.py`, `tests/test_screen_share.py`.
-- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 355 tests, OK.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 357 tests, OK.
 
 ## Repair 1
 
@@ -54,6 +54,11 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 
 - [x] A scope-blocked answer heard twice, on different revisions, inside a closed own window sets `early_answer` and does not tick. One result, or an open window, stays silent. A hand tick clears it. A single-line question uses the answered score. `callcoach/jev.py` `note_scope_blocked`, `offer_scope_blocked`. `tests/test_unscripted.py` `test_scope_blocked_twice_in_closed_window_offers_early_answer`, `test_scope_blocked_once_stays_silent`, `test_scope_blocked_open_window_stays_silent`, `test_scope_blocked_offer_never_ticks_and_hand_tick_clears`, `test_single_line_uses_answered_for_scope_blocked`.
 - [x] `COUNT scope_blocked_offers` is the number of questions currently offered by that rule. `scripts/replay_call.py`. `tests/test_replay_script.py` `test_open_window_lens_reaches_the_last_line`.
+
+## Repair 4
+
+- [x] The over-cap count is `tick_window_over_cap`, so a failing gate prints a COUNT line the allowlist keeps. `test_every_tally_count_prints_when_the_gate_fails`.
+- [x] A window's effective end is at most 60 lines after its start, in the stored span, in scoring, in the oracle and in `lens`, including a window nothing else closed. `test_tick_after_a_long_silence_stays_inside_the_cap`.
 
 ## Gates this session can prove
 

@@ -323,18 +323,9 @@ def _asked_bucket(app, key) -> str:
     return "offlist"
 
 
-def _open_len(app, start) -> int:
-    """Lines from this start through the last line. An open window is not length 0."""
-    last = app.session.lines[-1]["id"] if app.session.lines else start - 1
-    if not isinstance(last, int) or last < start:
-        return 0
-    return last - start + 1
-
-
 def _question_line(app, question) -> str:
     spans = question.windows or []
-    lens = ",".join(str((end - start) if isinstance(end, int) else _open_len(app, start))
-                    for start, end in spans)
+    lens = ",".join(str(app.effective_window_end(start, end) - start) for start, end in spans)
     status = {"answered": "ticked", "open": "open", "skipped": "skipped"}.get(question.status, "other")
     by = question.decided_by or ""
     if by.startswith("jev"):

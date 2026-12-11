@@ -268,7 +268,7 @@ class Session:
                     continue
                 clipped.append([new_start, end])
             spans = clipped or [[item.review_after, None]]
-        return spans
+        return [self._limit_span(start, end, last_id) for start, end in spans]
 
     @staticmethod
     def _window_end(start: int, kind: str, asks: list[int], closers: list[int], last_id: int | None):
@@ -288,6 +288,16 @@ class Session:
             return None
         end = min(bounds)
         return end if end > start else start + 1
+
+    @staticmethod
+    def _limit_span(start: int, end: int | None, last_id: int | None) -> list:
+        """A window that nothing else closed still stops 60 lines after it started."""
+        cap = start + ASK_WINDOW_LINES
+        if isinstance(end, int) and end > cap:
+            return [start, cap]
+        if end is None and last_id is not None and last_id >= cap - 1:
+            return [start, cap]
+        return [start, end]
 
     def refresh_stretches(self) -> None:
         """Recompute windows from asked events. asked_line stays the first real ask, not an early line."""
@@ -1327,8 +1337,21 @@ def current_window(open_: list[Item]) -> tuple[list[dict], str, list[Item]]:
     return window, revision(window), [i for i in open_ if session.eligible(i)]
 
 
+def effective_window_end(start: int, end: int | None) -> int:
+    """Exclusive end used for scoring, the oracle and lens. Never more than 60 lines after start."""
+    cap = start + ASK_WINDOW_LINES
+    if isinstance(end, int):
+        return end if end <= cap else cap
+    last = session.lines[-1]["id"] if session.lines else start - 1
+    if not isinstance(last, int) or last < start:
+        return start
+    return min(cap, last + 1)
+
+
 def window_evidence(item: Item, start: int, end: int | None) -> list[dict]:
-    """The usable lines of one window. review_after drops lines before that turn and the lead-in."""
+    """The usable lines of one window. review_after drops lines before that turn and the lead-in.
+    An open window still stops at the 60-line cap."""
+    end = effective_window_end(start, end)
     if item.review_after is not None:
         start = max(start, item.review_after)
         if end is not None and start >= end:
@@ -1352,9 +1375,10 @@ def window_spans(item: Item) -> list[tuple[int, int, int | None]]:
             start = max(start, item.review_after)
             if end is not None and start >= end:
                 continue
-        out.append((idx, start, end))
+        out.append((idx, start, effective_window_end(start, end)))
     if not out and item.review_after is not None:
-        out.append((0, item.review_after, None))
+        start = item.review_after
+        out.append((0, start, effective_window_end(start, None)))
     return out
 
 
@@ -1403,7 +1427,7 @@ def settle_not_checked(open_: list[Item], final_complete: set[str]) -> None:
 
 
 SUPPORT_FIELDS = ("window", "revision", "lines", "score", "scope", "part0")
-OFF_TOPIC_COUNTS = ("tick_low_score", "tick_low_scope", "tick_outside_window", "tick_window_over_60",
+OFF_TOPIC_COUNTS = ("tick_low_score", "tick_low_scope", "tick_outside_window", "tick_window_over_cap",
                     "tick_no_support", "tick_missing_field", "tick_rev_mismatch", "tick_empty_lines")
 
 
@@ -1444,14 +1468,14 @@ def off_topic_tally(items: list[Item] | None = None) -> dict[str, int]:
                 start = end = None
             else:
                 start, end = spans[window]
-                length = (end - start) if isinstance(end, int) else sum(
-                    1 for turn in session.lines if turn["id"] >= start)
-                if length > 60:
+                bound = effective_window_end(start, end if isinstance(end, int) else None)
+                length = bound - start
+                if length > ASK_WINDOW_LINES:
                     over = True
                 if not _window_had_revision(item, window, entry.get("revision")):
                     rev_bad = True
                 if lines and start is not None and any(
-                        not isinstance(n, int) or n < start or (end is not None and n >= end) for n in lines):
+                        not isinstance(n, int) or n < start or n >= bound for n in lines):
                     outside = True
             score, scope, part0 = entry.get("score"), entry.get("scope"), entry.get("part0")
             if several and part0 is None:
@@ -1471,7 +1495,7 @@ def off_topic_tally(items: list[Item] | None = None) -> dict[str, int]:
         if outside:
             counts["tick_outside_window"] += 1
         if over:
-            counts["tick_window_over_60"] += 1
+            counts["tick_window_over_cap"] += 1
         if low_score:
             counts["tick_low_score"] += 1
         if low_scope:
@@ -1741,7 +1765,8 @@ async def final_scores(timeout: float | None = None) -> str | None:
             return
         for item in items:
             scope = scores.get(item.key + "/scope", (None, None))[0]
-            kept = [n for n in ids if isinstance(n, int) and n >= start and (end is None or n < end)]
+            bound = effective_window_end(start, end)
+            kept = [n for n in ids if isinstance(n, int) and start <= n < bound]
             several = bool(scored_parts(item))
             if several:
                 p0 = scores.get(part_key(item.key, 0), (None, None))[0]

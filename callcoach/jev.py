@@ -733,7 +733,10 @@ def _inside_window(item, window, ids: list[int]) -> list[int]:
     if not isinstance(window, int) or window < 0 or window >= len(spans):
         return list(ids)
     start, end = spans[window]
-    return [i for i in ids if i >= start and (end is None or i < end)]
+    cap = start + 60  # ASK_WINDOW_LINES. An open window still stops here.
+    if end is None or (isinstance(end, int) and end > cap):
+        end = cap
+    return [i for i in ids if i >= start and i < end]
 
 
 def support_record(window, revision: str, lines, score, scope, part0) -> dict:

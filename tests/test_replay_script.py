@@ -149,6 +149,22 @@ class ReplayScriptTests(unittest.TestCase):
         self.assertNotIn("COUNT generic_matches=", listed.stdout + off.stdout)
         self.assertNotIn(SENTINEL, listed.stdout + off.stdout)
 
+    def test_every_tally_count_prints_when_the_gate_fails(self):
+        import re
+        from callcoach.app import off_topic_tally
+        module = load()
+        counts = off_topic_tally([])
+        self.assertIn("tick_window_over_cap", counts)
+        self.assertNotIn("tick_window_over_60", counts)
+        for name in counts:
+            line = f"COUNT {name}=1"
+            self.assertTrue(any(re.match(pat, line) for pat in module.ALLOW), line)
+        failing = dict(counts)
+        failing["tick_window_over_cap"] = 1
+        self.assertFalse(all(value == 0 for value in failing.values()))
+        visible = "COUNT tick_window_over_cap=1"
+        self.assertTrue(any(re.match(pat, visible) for pat in module.ALLOW), visible)
+
     def test_settings_load_and_jev_off(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
             folder = Path(folder)

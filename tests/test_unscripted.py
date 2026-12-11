@@ -211,6 +211,37 @@ class WindowTests(unittest.TestCase):
         spans = s.questions[0].windows
         self.assertEqual(spans[0][1] - spans[0][0], 60)
 
+    def test_tick_after_a_long_silence_stays_inside_the_cap(self):
+        s = fill(session(), 5)
+        q = s.questions[0]
+        app.mark_asked("1", s.lines[0])
+        ids = [t["id"] for t in s.lines]
+        rev = app.revision(app.window_evidence(q, 0, None))
+        apply_scores([q], {"1": (0.9, None), "1/scope": (0.9, None)}, {"1": rev}, app.limits,
+                     ids, {"1": 0})
+        self.assertEqual(q.decided_by, "jev")
+        for n in range(6, 200):
+            s.lines.append(turn(n, "Them", f"Turn {n} about the weather today."))
+        evidence = app.window_evidence(q, q.windows[0][0], q.windows[0][1])
+        self.assertTrue(evidence)
+        self.assertTrue(all(line["id"] < 60 for line in evidence))
+        self.assertTrue(all(n < 60 for n in q.decision_lines))
+        tally = app.off_topic_tally([q])
+        self.assertEqual(tally["tick_window_over_cap"], 0)
+        self.assertTrue(all(v == 0 for v in tally.values()))
+        s.refresh_stretches()
+        start, end = q.windows[0]
+        self.assertIsNotNone(end)
+        self.assertLessEqual(end - start, 60)
+        q.review_after = end
+        s.refresh_stretches()
+        for span_start, span_end in q.windows:
+            self.assertIsNotNone(span_end)
+            self.assertLessEqual(span_end - span_start, 60)
+            later = app.window_evidence(q, span_start, span_end)
+            self.assertTrue(later)
+            self.assertTrue(all(line["id"] < span_start + 60 for line in later))
+
 
 class PartTickTests(unittest.TestCase):
     def test_first_line_ticks_multiline(self):
