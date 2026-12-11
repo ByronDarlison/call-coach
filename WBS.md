@@ -33,7 +33,15 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 - [x] Closing guard, including overrides and the queue. `tests/test_unscripted.py`.
 - [x] One invented transcript with the named shapes. `tests/fixtures_unscripted.py`.
 - [x] Existing order, re-ask, answer timing, scoring cache, planned length, and screen share suites still pass. `tests/test_core.py`, `tests/test_reask_and_parts.py`, `tests/test_answer_timing.py`, `tests/test_scoring_cache.py`, `tests/test_planned_length.py`, `tests/test_screen_share.py`.
-- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 341 tests, OK.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 345 tests, OK.
+
+## Repair 1
+
+- [x] Outside stub mode the replay loads config, turns dev off, and applies `thresholds` the same way startup does, then builds Jev. No server, audio, or writer. `scripts/replay_call.py` `_load_runtime`. `tests/test_replay_script.py` `test_settings_load_and_jev_off`.
+- [x] If `new_jev` leaves `app.jev` as None, the replay emits `RESULT ERROR class=JevOff` and exits 2 before the first line. Same test.
+- [x] `GATE engaged` passes only when requests are above 0 and some question has a window. `GATE expect` fails when `GATE engaged` fails. `not_checked` counts as an offer only when a request was made. `test_engaged_fails_expect_when_no_request`.
+- [x] The outgoing host is the host frozen from loaded settings. The body keys are the keys `JevClient._ask` posts, checked on `client.post`. A changed host or a changed key set aborts. `test_guard_aborts_on_changed_host_and_body`.
+- [x] One `REQ` line per known purpose, from the client's usage counters, with spaces written as underscores. `test_req_lines_match_allowlist`.
 
 ## Gates this session can prove
 

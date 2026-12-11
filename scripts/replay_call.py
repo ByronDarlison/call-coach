@@ -51,6 +51,10 @@ class ReplayAbort(Exception):
     pass
 
 
+class _JevOff(Exception):
+    """The engine was asked to start and did not. main exits 2."""
+
+
 def emit(line: str) -> None:
     """Write one allowlisted line to the saved stdout. Anything else is dropped."""
     global _dropped
@@ -85,27 +89,99 @@ def _config_unchanged(started: float) -> int:
     return 1 if path.stat().st_mtime < started else 0
 
 
-def _before_send(jev, purpose: str, host: str | None = None, body: dict | None = None) -> None:
+def _load_runtime(app) -> int:
+    """Prepare matching and scoring the way app.main does, without a server, audio, or a writer.
+    The path is app.CONFIG_PATH, set from CALL_COACH_CONFIG at import, else the usual config file.
+    dev stays off. Limits come from app.thresholds. Interrupted-call recovery is a writer, so it is not run."""
+    loaded = 0
+    path = app.CONFIG_PATH
+    if path.exists():
+        app.config.update(json.loads(path.read_text()))
+        loaded = 1
+    app.config["dev"] = False
+    app.limits.update(app.thresholds(app.config))
+    return loaded
+
+
+def _default_jev_url() -> str:
+    """The url JevClient uses when settings name none. Read from that function, not copied."""
+    import ast
+    import inspect
+    import textwrap
+    from callcoach.jev import JevClient
+    tree = ast.parse(textwrap.dedent(inspect.getsource(JevClient.__init__)))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(isinstance(t, ast.Attribute) and t.attr == "url" for t in node.targets):
+            continue
+        if isinstance(node.value, ast.Call) and len(node.value.args) >= 2 and isinstance(node.value.args[1], ast.Constant):
+            return str(node.value.args[1].value)
+    return ""
+
+
+def _live_body_keys() -> frozenset:
+    """The keys of the dict JevClient._ask really posts. Read from that function."""
+    import ast
+    import inspect
+    import textwrap
+    from callcoach.jev import JevClient
+    tree = ast.parse(textwrap.dedent(inspect.getsource(JevClient._ask)))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == "body" for t in node.targets):
+            continue
+        if isinstance(node.value, ast.Dict):
+            return frozenset(k.value for k in node.value.keys if isinstance(k, ast.Constant) and isinstance(k.value, str))
+    return frozenset()
+
+
+def _settings_host(app) -> str:
+    """Host named by the loaded settings, frozen for the run. A later change on the client is a different host."""
+    import httpx
+    jev_cfg = app.config.get("jev") or {}
+    url = jev_cfg.get("url") or _default_jev_url()
+    return httpx.URL(str(url)).host or ""
+
+
+def _check_purpose(purpose: str) -> None:
+    if purpose not in KNOWN_PURPOSES:
+        emit("RESULT ABORT")
+        raise ReplayAbort()
+
+
+def _check_caps(jev) -> None:
     global _attempts
     _attempts += 1
     stats = getattr(jev, "stats", None)
     tokens = getattr(stats, "input_tokens", 0) or 0
     missing = getattr(stats, "missing_usage", 0) or 0
-    destination = getattr(jev, "destination", None)
-    bad_host = host is not None and destination is not None and host != destination
-    bad_body = body is not None and set(body) != {"model", "state", "questions"}
-    if (_attempts > MAX_ATTEMPTS or tokens > MAX_INPUT_TOKENS or missing > MAX_MISSING_USAGE
-            or purpose not in KNOWN_PURPOSES or bad_host or bad_body):
+    if _attempts > MAX_ATTEMPTS or tokens > MAX_INPUT_TOKENS or missing > MAX_MISSING_USAGE:
         emit("RESULT ABORT")
         raise ReplayAbort()
 
 
-def _guard(jev) -> None:
-    destination = getattr(jev, "destination", None)
+def _outgoing_bad(url, body, expected_host: str, body_keys: frozenset) -> bool:
+    import httpx
+    try:
+        host = httpx.URL(str(url)).host or ""
+    except Exception:
+        return True
+    if host != expected_host:
+        return True
+    return not isinstance(body, dict) or set(body) != set(body_keys)
+
+
+def _guard(jev, expected_host: str | None, body_keys: frozenset) -> None:
+    """Caps and purpose on each call. Host and body are checked on the real post, against the frozen host
+    and the keys _ask builds, so a guard-made dict cannot satisfy itself."""
 
     def wrap(fn, purpose):
         async def inner(*args, **kwargs):
-            _before_send(jev, kwargs.get("purpose", purpose), destination)
+            _check_purpose(kwargs.get("purpose", purpose))
+            if expected_host is None:
+                _check_caps(jev)
             return await fn(*args, **kwargs)
         return inner
 
@@ -119,11 +195,22 @@ def _guard(jev) -> None:
         original = jev._ask
 
         async def ask(purpose, state, questions):
-            body = {"model": getattr(jev, "model", "jev-latest"), "state": state, "questions": questions}
-            _before_send(jev, purpose, destination, body)
+            _check_purpose(purpose)
             return await original(purpose, state, questions)
 
         jev._ask = ask
+    client = getattr(jev, "client", None)
+    if expected_host is not None and client is not None and hasattr(client, "post"):
+        original_post = client.post
+
+        async def post(url, *args, **kwargs):
+            if _outgoing_bad(url, kwargs.get("json"), expected_host, body_keys):
+                emit("RESULT ABORT")
+                raise ReplayAbort()
+            _check_caps(jev)
+            return await original_post(url, *args, **kwargs)
+
+        client.post = post
 
 
 class _Stub:
@@ -136,8 +223,10 @@ class _Stub:
         self.health = Health()
         self.check = LineCheck(is_question=0.1, injection=0.0, substantive=0.1)
         self.mode = os.environ.get("CALL_COACH_REPLAY_STUB", "")
+        self.requests = 0
 
     async def check_interviewer_turn(self, *args, **kwargs):
+        self.requests += 1
         if self.mode == "match":
             from callcoach.jev import LineCheck
             return LineCheck(is_question=0.99, match="1", match_score=0.99, match_margin=0.9,
@@ -159,6 +248,7 @@ class _Stub:
     async def score(self, lines, items, **kwargs):
         if self.mode == "explode":
             raise RuntimeError("stub failure")
+        self.requests += 1
         from callcoach.jev import scores_from_names, score_names
         names = {n for item in items for n in score_names(item, kwargs.get("with_fit", False))}
         return scores_from_names(items, {n: 0.1 for n in names}, kwargs.get("with_fit", False))
@@ -167,8 +257,8 @@ class _Stub:
         return {"score": 0.0, "line_id": None}
 
     def usage(self):
-        return {"attempts": _attempts, "requests": 0, "failed": 0, "missing_usage": 0,
-                "input_tokens": 0, "estimated_cost_usd": 0.0}
+        return {"attempts": _attempts, "requests": self.requests, "failed": 0, "missing_usage": 0,
+                "input_tokens": 0, "estimated_cost_usd": 0.0, "by_purpose": {}}
 
 
 def _reset(app, questions) -> None:
@@ -238,6 +328,21 @@ def _question_line(app, question) -> str:
             f"early={1 if question.early_answer else 0} not_checked={1 if question.not_checked else 0}")
 
 
+def _req_name(purpose: str) -> str:
+    return purpose.lower().replace(" ", "_")
+
+
+def _emit_reqs(jev) -> None:
+    """One REQ line per known purpose, from the client's usage counters. Spaces become underscores."""
+    by_purpose = {}
+    if jev is not None and hasattr(jev, "usage"):
+        by_purpose = jev.usage().get("by_purpose") or {}
+    for purpose in sorted(KNOWN_PURPOSES):
+        record = by_purpose.get(purpose) or {}
+        count = record.get("requests", 0) if isinstance(record, dict) else 0
+        emit(f"REQ {_req_name(purpose)}={int(count)}")
+
+
 def _file_count(folder: str | None) -> int:
     if not folder or not os.path.isdir(folder):
         return 0
@@ -276,15 +381,21 @@ async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
     session.replay_clock = 0.0
     questions = [app.item_from_record(q, Question) for q in state.get("questions") or []]
     _reset(app, questions)
+    loaded = 0
     if os.environ.get("CALL_COACH_REPLAY_STUB"):
         app.jev = _Stub()
+        _guard(app.jev, None, frozenset())
     else:
+        loaded = _load_runtime(app)
         app.new_jev()
-    _guard(app.jev)
+        if app.jev is None:
+            emit(f"COUNT settings_loaded={loaded}")
+            emit("RESULT ERROR class=JevOff")
+            raise _JevOff()
+        _guard(app.jev, _settings_host(app), _live_body_keys())
     jevmod.trace = lambda **kwargs: _trace(app, traced, **kwargs)
     generic_hits = 0
     closing_before = 0
-    purposes: dict[str, int] = {}
     previous = None
     last_score = -1e9
     try:
@@ -315,7 +426,7 @@ async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
         await app.final_scores(app.FINAL_SECONDS)
     finally:
         jevmod.trace = None
-    return {"generic_hits": generic_hits, "closing_before": closing_before, "purposes": purposes}
+    return {"generic_hits": generic_hits, "closing_before": closing_before, "settings_loaded": loaded}
 
 
 def _parse(argv: list[str]) -> tuple[Path, int, list[int], int | None, int | None]:
@@ -386,6 +497,8 @@ def main(argv: list[str] | None = None) -> int:
         emit(f"COUNT closing_before_nudge={stats.get('closing_before', 0)}")
         emit(f"COUNT state_unchanged={1 if hashlib.sha256(path.read_bytes()).hexdigest() == before_hash and path.stat().st_mtime == before_mtime else 0}")
         emit(f"COUNT config_unchanged={_config_unchanged(started)}")
+        emit(f"COUNT settings_loaded={stats.get('settings_loaded', 0)}")
+        _emit_reqs(app.jev)
         for question in app.session.questions:
             emit(_question_line(app, question))
         report = getattr(app.session, "final_jobs", {}).get("6", {"jobs": 0, "failed": 0, "open": 0})
@@ -394,17 +507,23 @@ def main(argv: list[str] | None = None) -> int:
              f"jobs={report.get('jobs', 0)} failed={report.get('failed', 0)} "
              f"review_failed={1 if app.cache.get('answer_review_failed') else 0} "
              f"review_blocked={1 if app.cache.get('answer_review_blocked') else 0}")
+        usage = app.jev.usage() if app.jev else {}
+        requests = int(usage.get("requests") or 0)
+        engine_on = requests > 0
         offered = []
         for question in app.session.questions:
             ticked = question.status == "answered"
-            offered_flag = question.status == "open" and (question.early_answer or question.not_checked)
+            offered_flag = question.status == "open" and (
+                question.early_answer or (question.not_checked and engine_on))
             if ticked or offered_flag:
                 offered.append(question.number)
         leftover = _file_count(home) + _file_count(clients)
         emit(f"COUNT home_files={leftover}")
-        gates = {"off_topic": all(v == 0 for v in tally.values()), "home": leftover == 0}
+        windowed = any(question.windows for question in app.session.questions)
+        gates = {"off_topic": all(v == 0 for v in tally.values()), "home": leftover == 0,
+                 "engaged": engine_on and windowed}
         if expect:
-            gates["expect"] = all(number in offered for number in expect)
+            gates["expect"] = gates["engaged"] and all(number in offered for number in expect)
         if nonblank is not None:
             target = next((q for q in app.session.questions if q.number == nonblank), None)
             gates["nonblank"] = bool(target and ((target.raw_best or 0) > 0 or target.answered_score > 0))
@@ -412,7 +531,6 @@ def main(argv: list[str] | None = None) -> int:
         for name, ok in gates.items():
             emit(f"GATE {name} {'PASS' if ok else 'FAIL'}")
         emit(f"DROPPED {_dropped}")
-        usage = app.jev.usage() if app.jev else {}
         emit(f"USAGE attempts={usage.get('attempts', _attempts)} requests={usage.get('requests', 0)} "
              f"failed={usage.get('failed', 0)} missing_usage={usage.get('missing_usage', 0)} "
              f"input_tokens={usage.get('input_tokens', 0)} est_usd={float(usage.get('estimated_cost_usd', 0)):.4f}")
@@ -420,6 +538,8 @@ def main(argv: list[str] | None = None) -> int:
         emit(f"RESULT {'PASS' if code == 0 else 'FAIL'}")
     except ReplayAbort:
         code = 1
+    except _JevOff:
+        code = 2
     except Exception as exc:
         emit(f"RESULT ERROR class={type(exc).__name__}")
         code = 2
