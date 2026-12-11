@@ -33,7 +33,7 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 - [x] Closing guard, including overrides and the queue. `tests/test_unscripted.py`.
 - [x] One invented transcript with the named shapes. `tests/fixtures_unscripted.py`.
 - [x] Existing order, re-ask, answer timing, scoring cache, planned length, and screen share suites still pass. `tests/test_core.py`, `tests/test_reask_and_parts.py`, `tests/test_answer_timing.py`, `tests/test_scoring_cache.py`, `tests/test_planned_length.py`, `tests/test_screen_share.py`.
-- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 357 tests, OK.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 359 tests, OK.
 
 ## Repair 1
 
@@ -59,6 +59,11 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 
 - [x] The over-cap count is `tick_window_over_cap`, so a failing gate prints a COUNT line the allowlist keeps. `test_every_tally_count_prints_when_the_gate_fails`.
 - [x] A window's effective end is at most 60 lines after its start, in the stored span, in scoring, in the oracle and in `lens`, including a window nothing else closed. `test_tick_after_a_long_silence_stays_inside_the_cap`.
+
+## Repair 5
+
+- [x] Lines after a window cap, and any line outside that question's windows, are scored as out-of-window evidence on the existing passes. A complete result at the early-answer bar sets `early_answer` and does not tick. `test_answer_after_the_cap_is_offered_not_ticked`, `test_answer_after_the_cap_is_offered_at_stop`.
+- [x] `COUNT late_answer_offers` is the number of questions offered from evidence after the ask. `scripts/replay_call.py`. `tests/test_replay_script.py` `test_open_window_lens_reaches_the_last_line`.
 
 ## Gates this session can prove
 

@@ -423,6 +423,59 @@ class EarlyAndCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.next_item()[0].number, before)
 
 
+class LateAnswerTests(unittest.IsolatedAsyncioTestCase):
+    """An answer after the ask but past the 60-line cap is offered, never ticked."""
+
+    async def asyncTearDown(self):
+        app.jev = None
+
+    def call(self):
+        s = fill(session(), 71)
+        s.lines[0]["speaker"] = "You"
+        s.lines[0]["text"] = "Who owns the weekly plan?"
+        for line in s.lines[1:71]:
+            line["text"] = "Nothing about the weekly plan today."
+        s.lines[71]["text"] = "The owner is the weekly lead."
+        app.mark_asked("1", s.lines[0])
+        q = s.questions[0]
+        self.assertEqual(q.windows[0][1], 60)
+        self.assertGreaterEqual(s.lines[71]["id"], 60)
+        return s, q
+
+    def jev(self):
+        class Tail(FakeJev):
+            async def score(self, lines, items, **kwargs):
+                ids = {line["id"] for line in lines}
+                hit = 71 in ids and 0 not in ids
+                out = {}
+                for item in items:
+                    out[item.key] = (0.9 if hit else 0.2, None)
+                    out[item.key + "/scope"] = (0.9 if hit else 0.9, None)
+                return out
+        return Tail()
+
+    def assert_offered(self, q):
+        self.assertEqual(q.status, "open")
+        self.assertTrue(q.early_answer)
+        self.assertNotIn(q.decided_by, ("jev", "jev at stop"))
+        self.assertFalse(q.decision_support)
+        tally = app.off_topic_tally([q])
+        self.assertTrue(all(v == 0 for v in tally.values()))
+        self.assertEqual(app.late_answer_offer_count(), 1)
+
+    async def test_answer_after_the_cap_is_offered_not_ticked(self):
+        s, q = self.call()
+        app.jev = self.jev()
+        await app.score_pass(now=0.0)
+        self.assert_offered(q)
+
+    async def test_answer_after_the_cap_is_offered_at_stop(self):
+        s, q = self.call()
+        app.jev = self.jev()
+        await app.final_scores()
+        self.assert_offered(q)
+
+
 class OracleTests(unittest.TestCase):
     def _item(self, several=False):
         s = fill(session(), 70)

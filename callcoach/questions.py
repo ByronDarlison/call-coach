@@ -95,6 +95,7 @@ class Item:
         self.manual = by in ("you", "ai")
         self.partial_at_stop = False
         self.early_answer = False
+        self.late_answer = False
         self.not_checked = False
 
     def record(self) -> dict:

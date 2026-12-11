@@ -284,6 +284,7 @@ def _reset(app, questions) -> None:
         item.decision_window = item.decision_rev = item.decision_scope = item.decision_part0 = None
         item.decision_support = []
         item.early_answer = False
+        item.late_answer = False
         item.scope_blocked_revs = {}
         item.not_checked = False
         item.partial_at_stop = False
@@ -519,6 +520,7 @@ def main(argv: list[str] | None = None) -> int:
         emit(f"COUNT generic_followup={generic.get('followup', 0)}")
         emit(f"COUNT generic_offlist={generic.get('offlist', 0)}")
         emit(f"COUNT scope_blocked_offers={app.scope_blocked_offer_count()}")
+        emit(f"COUNT late_answer_offers={app.late_answer_offer_count()}")
         emit(f"COUNT closing_before_nudge={stats.get('closing_before', 0)}")
         emit(f"COUNT state_unchanged={1 if hashlib.sha256(path.read_bytes()).hexdigest() == before_hash and path.stat().st_mtime == before_mtime else 0}")
         emit(f"COUNT config_unchanged={_config_unchanged(started)}")

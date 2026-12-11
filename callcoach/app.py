@@ -44,7 +44,7 @@ from .audio import Pipeline, Segment
 from .review import DATE, answer_review, date_reviews, date_value, plan_review, plan_review_dates
 from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
                   score_names, scored_parts, scores_from_names, support_record, note_returned,
-                  note_window_revision, offer_scope_blocked, scope_blocked_ready, clear_scope_blocked,
+                  note_window_revision, offer_late, offer_scope_blocked, scope_blocked_ready, clear_scope_blocked,
                   thresholds, turns_json, by_hand, JEV_DECIDERS)
 from .doctor import model_path
 from .questions import (MAX_FILE_BYTES, Followup, Item, Question, parse_questions, render_results,
@@ -1254,11 +1254,12 @@ async def score_pass(now: float | None = None) -> bool:
             changed |= apply_stretch(rev, lines, now_items, indexes)
         for item in items:
             note_window_check(item, rev, indexes.get(item.key))
+    changed |= await score_outside(now, call)
     changed |= apply_cached()
     # Keep the answers for the evidence in use now and for the most recent other evidence (a window can close
     # back to evidence it had before); drop the rest so a long call does not grow the cache without end.
     window, window_rev, _ = current_window(open_items())
-    current = {window_rev, *window_groups(open_items())}
+    current = {window_rev, *window_groups(open_items()), *live_outside_groups(open_items())}
     for store_ in (cache.setdefault("answers", {}), tried, cache.setdefault("window_items", {})):
         older = [r for r in store_ if r not in current]
         for rev in older[:max(0, len(older) - KEEP_OLD_EVIDENCE)]:
@@ -1328,6 +1329,8 @@ def apply_cached() -> bool:
     session.refresh_stretches()
     for rev, (lines, items, indexes) in window_groups(open_items()).items():
         changed |= apply_stretch(rev, lines, items, indexes)
+    for rev, (lines, items) in live_outside_groups(open_items()).items():
+        changed |= apply_outside(rev, lines, items)
     return changed
 
 
@@ -1564,6 +1567,79 @@ def note_window_check(item: Item, rev: str, index: int | None) -> None:
         item.not_checked = True
 
 
+def outside_lines(item: Item) -> list[dict]:
+    """Usable lines that sit in none of this asked question's windows. The cap is already in the spans."""
+    if item.asked_line is None or item.manual or by_hand(item):
+        return []
+    covered: set[int] = set()
+    for _idx, start, end in window_spans(item):
+        for line in session.lines:
+            n = line.get("id")
+            if isinstance(n, int) and start <= n < end:
+                covered.add(n)
+    return [line for line in session.lines
+            if usable(line) and isinstance(line.get("id"), int) and line["id"] not in covered]
+
+
+def live_outside_groups(open_: list[Item]) -> dict[str, tuple[list[dict], list[Item]]]:
+    """The recent lines past a window cap, grouped by evidence. One request covers the last WINDOW_LINES.
+    A question whose windows never reached the cap is left to the final pass."""
+    groups: dict[str, tuple[list[dict], list[Item]]] = {}
+    for item in open_:
+        spans = window_spans(item)
+        if not spans:
+            continue
+        outside = outside_lines(item)
+        if not any(line["id"] >= start + ASK_WINDOW_LINES for line in outside for _idx, start, _end in spans):
+            continue
+        tail = outside[-WINDOW_LINES:]
+        if not tail:
+            continue
+        rev = revision(tail)
+        _lines, items = groups.setdefault(rev, (tail, []))
+        if item not in items:
+            items.append(item)
+    return groups
+
+
+def apply_outside(rev: str, lines: list[dict], items: list[Item]) -> bool:
+    """Offer a complete score on lines outside the question's windows. Never ticks."""
+    have = cache.get("answers", {}).get(rev)
+    if not have or not items:
+        return False
+    scores = scores_from_names(items, have, False)
+    changed = False
+    for item in items:
+        if item.status != "open" or item.manual:
+            continue
+        note_returned(item, scores)
+        if offer_late(item, scores, limits, lines):
+            changed = True
+    return changed
+
+
+async def score_outside(now: float, call: str) -> bool:
+    """One bounded check of lines past a window cap, on the same cadence as the other scoring groups."""
+    tried: dict = cache.setdefault("tried", {})
+    due = [(rev, group) for rev, group in live_outside_groups(open_items()).items()
+           if missing(rev, group[1], False) and now - tried.get(rev, -1e9) >= WINDOW_EVERY]
+    due.sort(key=lambda pair: tried.get(pair[0], -1e9))
+    changed = False
+    for rev, (lines, items) in due[:1]:
+        kept = await fetch(rev, lines, items, False, "stretch", now)
+        if session.call_id != call:
+            return False
+        if kept:
+            changed |= apply_outside(rev, lines, items)
+    return changed
+
+
+def late_answer_offer_count() -> int:
+    """Questions currently offered because evidence after the ask, outside their windows, was strong."""
+    return sum(1 for item in session.questions
+               if item.early_answer and getattr(item, "late_answer", False))
+
+
 def window_groups(open_: list[Item]) -> dict[str, tuple[list[dict], list[Item], dict]]:
     """Asked open items grouped by each window's evidence: revision -> (lines, items, window index)."""
     groups: dict[str, tuple[list[dict], list[Item], dict]] = {}
@@ -1728,6 +1804,8 @@ async def final_scores(timeout: float | None = None) -> str | None:
             note_window_revision(item, idx, rev)
             for part in chunks(lines):
                 jobs.append((part, [item], True, idx, rev, start, end))
+        for part in chunks(outside_lines(item)):
+            jobs.append((part, [item], False, None, None, None, None, True))
     whole_call = [i for i in open_ if i.asked_line is None or isinstance(i, Question)]
     for part in chunks(evidence_lines(0, None)):
         for item in whole_call:  # one item a request: scores stay independent
@@ -1735,11 +1813,16 @@ async def final_scores(timeout: float | None = None) -> str | None:
     unanswered = 0
     gate = asyncio.Semaphore(FINAL_CONCURRENCY)
 
-    async def run(part, items, own_window, idx, win_rev, start, end) -> None:
+    async def run(part, items, own_window, idx, win_rev, start, end, outside=False) -> None:
         nonlocal unanswered
         async with gate:
             scores = await jev.score(part, items, with_fit=False, purpose="final", any_ask=True,
                                      terms=session.terms)
+        if outside:
+            for item in items:
+                note_returned(item, scores)
+                offer_late(item, scores, limits, part)
+            return
         if any(v[0] is None for v in scores.values()):
             unanswered += 1  # a failed request (or part of one): what did come back still counts
         for item in items:
@@ -2293,6 +2376,7 @@ def set_state(key: str, state: str, actor: str, reason: str | None = None) -> It
         clear_decision(item)
         item.partial_at_stop = False
         item.early_answer = False
+        item.late_answer = False
         clear_scope_blocked(item)
         item.raw_best = None
         item.scope_best = None
@@ -3082,6 +3166,7 @@ def invalidate(line: dict) -> None:
             item.counted_revs = []
             item.partial_at_stop = False
             item.early_answer = False
+            item.late_answer = False
             clear_scope_blocked(item)
             if item.decided_by not in JEV_DECIDERS:
                 clear_decision(item)

@@ -996,6 +996,29 @@ def _offer_early(item, answered, scope, limits: dict) -> None:
     item.early_answer = True
 
 
+def offer_late(item, scores: dict, limits: dict, lines: list) -> bool:
+    """A complete score on lines outside this question's windows may be offered. It never ticks.
+    The bar is the existing early-answer bar: answered plus the strong margin, and the scope gate.
+    late_answer marks an offer whose evidence comes after the ask."""
+    if item.manual or item.status != "open" or by_hand(item) or item.asked_line is None:
+        return False
+    if scored_parts(item):
+        answered = scores.get(part_key(item.key, 0), (None, None))[0]
+    else:
+        answered = scores.get(item.key, (None, None))[0]
+    scope = scores.get(item.key + "/scope", (None, None))[0] if item.key + "/scope" in scores else None
+    strong = limits.get("answered", DEFAULTS["answered"]) + limits.get("strong_margin", DEFAULTS["strong_margin"])
+    scope_bar = limits.get("scope", DEFAULTS["scope"])
+    if not isinstance(answered, (int, float)) or isinstance(answered, bool) or answered < strong:
+        return False
+    if not isinstance(scope, (int, float)) or isinstance(scope, bool) or scope < scope_bar:
+        return False
+    item.early_answer = True
+    if any(isinstance(line.get("id"), int) and line["id"] > item.asked_line for line in lines):
+        item.late_answer = True
+    return True
+
+
 def apply_final_scores(items: list, scores: dict, limits: dict, sources: dict | None = None,
                        inside: dict | None = None, support: dict | None = None) -> None:
     """At Stop there is no second pass to wait for, so one score over the bar is enough to tick. sources
