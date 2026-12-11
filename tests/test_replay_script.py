@@ -309,6 +309,156 @@ class ReplayScriptTests(unittest.TestCase):
         with self.assertRaises(module.ReplayAbort):
             module._check_caps(jev(0, 50))
 
+    def _posting_client(self, module, folder):
+        import os
+        posted = []
+        cfg = Path(folder) / "config.json"
+        cfg.write_text('{"jev": {"url": "https://broker.example/v1/systemone", "model": "m"}}\n',
+                       encoding="utf-8")
+        os.environ["CALL_COACH_CONFIG"] = str(cfg)
+        os.environ.pop("CALL_COACH_REPLAY_STUB", None)
+        module._settings_before = None
+        module._settings_dirty = False
+        module._provenance_recorded = 0
+        module._recorded_host = None
+        module._recorded_model = None
+        module._remember_settings()
+
+        class Client:
+            async def post(self, url, **kwargs):
+                posted.append(url)
+                return {"ok": True}
+
+        class StandIn:
+            def __init__(self):
+                self.url = "https://broker.example/v1/systemone"
+                self.client = Client()
+                self.model = "m"
+                self.stats = type("S", (), {"input_tokens": 0, "missing_usage": 0})()
+
+            async def _ask(self, purpose, state, questions):
+                body = {"model": self.model, "state": state, "questions": questions}
+                return await self.client.post(self.url, json=body)
+
+        stand = StandIn()
+        module._guard(stand, "broker.example", module._live_body_keys())
+        return cfg, posted, stand
+
+    def test_settings_changed_before_the_first_post_sends_nothing(self):
+        import os
+        module = load()
+        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        try:
+            with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
+                cfg, posted, stand = self._posting_client(module, folder)
+                cfg.write_text('{"jev": {"url": "https://broker.example/v1/systemone", "model": "other"}}\n',
+                               encoding="utf-8")
+                with self.assertRaises(module.ReplayAbort):
+                    asyncio.run(stand._ask("answers", "s", {}))
+                self.assertEqual(posted, [])
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    def test_settings_changed_between_posts_sends_no_further_post(self):
+        import os
+        module = load()
+        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        try:
+            with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
+                cfg, posted, stand = self._posting_client(module, folder)
+                asyncio.run(stand._ask("answers", "s", {}))
+                self.assertEqual(len(posted), 1)
+                cfg.write_text('{"jev": {"url": "https://broker.example/v1/systemone", "model": "other"}}\n',
+                               encoding="utf-8")
+                with self.assertRaises(module.ReplayAbort):
+                    asyncio.run(stand._ask("answers", "s", {}))
+                self.assertEqual(len(posted), 1)
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    def test_settings_changed_and_restored_does_not_pass(self):
+        import logging
+        import os
+        module = load()
+        captured = []
+        original_emit = module.emit
+
+        def wrapped(line):
+            captured.append(line)
+            original_emit(line)
+
+        module.emit = wrapped
+        saved = {name: os.environ.get(name) for name in (
+            "CALL_COACH_HOME", "CALL_COACH_CLIENTS_DIR", "CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        try:
+            with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
+                folder = Path(folder)
+                path = folder / "state.json"
+                path.write_text(json.dumps(state()), encoding="utf-8")
+                cfg = folder / "config.json"
+                original = '{"jev": {"url": "https://broker.example/v1/systemone", "model": "m"}}\n'
+                cfg.write_text(original, encoding="utf-8")
+                os.environ["CALL_COACH_CONFIG"] = str(cfg)
+                os.environ["CALL_COACH_REPLAY_STUB"] = "1"
+
+                async def fake(app_, state_body, planned, traced):
+                    cfg.write_text(original + "\n", encoding="utf-8")
+                    try:
+                        module._note_settings()
+                    finally:
+                        cfg.write_text(original, encoding="utf-8")
+                    return {"generic": {"listed": 0, "followup": 0, "offlist": 0},
+                            "closing_before": 0, "settings_loaded": 1}
+
+                module._run = fake
+                code = module.main([str(path), "--planned-minutes", "30"])
+                self.assertEqual(code, 1)
+                self.assertIn("RESULT ABORT", captured)
+                self.assertNotIn("RESULT PASS", captured)
+                self.assertTrue(module._settings_dirty)
+                with self.assertRaises(module.ReplayAbort):
+                    module._note_settings()
+        finally:
+            module.emit = original_emit
+            logging.disable(logging.NOTSET)
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    def test_unrecorded_provenance_prints_zero(self):
+        result = run(state())
+        self.assertIn("COUNT provenance_recorded=0", result.stdout)
+        self.assertNotIn("RESULT ABORT", result.stdout)
+
+    def test_recorded_provenance_mismatch_aborts_before_a_post(self):
+        import os
+        module = load()
+        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        try:
+            with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
+                cfg, posted, stand = self._posting_client(module, folder)
+                module._read_provenance({"sends_text_to": "elsewhere.example", "usage": {"model": "m"}})
+                with self.assertRaises(module.ReplayAbort):
+                    asyncio.run(stand._ask("answers", "s", {}))
+                self.assertEqual(posted, [])
+                self.assertEqual(module._provenance_recorded, 1)
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
     def test_settings_must_be_hashed_before_a_request(self):
         module = load()
         module._settings_before = None

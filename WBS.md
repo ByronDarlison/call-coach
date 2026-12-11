@@ -33,7 +33,7 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 - [x] Closing guard, including overrides and the queue. `tests/test_unscripted.py`.
 - [x] One invented transcript with the named shapes. `tests/fixtures_unscripted.py`.
 - [x] Existing order, re-ask, answer timing, scoring cache, planned length, and screen share suites still pass. `tests/test_core.py`, `tests/test_reask_and_parts.py`, `tests/test_answer_timing.py`, `tests/test_scoring_cache.py`, `tests/test_planned_length.py`, `tests/test_screen_share.py`.
-- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 386 tests, OK.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 399 tests, OK.
 
 ## Repair 1
 
@@ -78,6 +78,13 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 - [x] A scope-gated reply, latest talk after the ask, an outside reply, and a final outside or whole-call reply each append one event. The aggregated Stop dictionary does not feed `raw_best`. Two final replies are not stored as one event. `OnceHeardTests`.
 - [x] Replay prints `COUNT open_q` for every open listed question that was asked, and `COUNT once_heard_offers`. `scripts/replay_call.py`.
 - [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 386 tests, OK.
+
+## Repair 8
+
+- [x] A cited id is read from the append-only log. An index that disagrees, an open window whose own lines span more than 60, and a tick that cites an offer-only event each fail. `tests/test_unscripted.py` `OracleTests`.
+- [x] The settings hash is taken before the client and checked before every post. A difference aborts with no further post, and a restore does not clear it. A saved call that records host and model must still name them. `tests/test_replay_script.py`.
+- [x] `invalidate` clears an offer when the rewritten line was its last valid source, and keeps it when another source remains. `OnceHeardTests`.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 399 tests, OK.
 
 ## Gates this session can prove
 

@@ -1456,10 +1456,26 @@ class ScoringEvent:
     score: float | None
     scope: float | None
     part0: float | None
+    offer_only: bool = False
 
 
 def event_by_id(event_id: int) -> ScoringEvent | None:
-    index = getattr(session, "scoring_index", None) or {}
+    """The one append-only log. An index, cache or copy is never the source."""
+    if isinstance(event_id, bool) or not isinstance(event_id, int):
+        return None
+    found = None
+    for event in getattr(session, "scoring_events", []) or []:
+        if isinstance(event, ScoringEvent) and event.id == event_id:
+            if found is not None:
+                return None
+            found = event
+    return found
+
+
+def _indexed_event(event_id: int) -> ScoringEvent | None:
+    index = getattr(session, "scoring_index", None)
+    if not isinstance(index, dict):
+        return None
     found = index.get(event_id)
     return found if isinstance(found, ScoringEvent) else None
 
@@ -1486,7 +1502,7 @@ def _raw_bounds(item: Item, window) -> tuple[int | None, int | None]:
 
 
 def append_scoring_event(item: Item, phase: str, window, revision: str, lines, score, scope, part0,
-                         span: tuple[int, int] | None = None) -> int:
+                         span: tuple[int, int] | None = None, offer_only: bool = False) -> int:
     """Append one event. The call never edits or removes an earlier event.
     span is the raw bounds of a reply that is not one of the question's stored windows."""
     if not hasattr(session, "scoring_events"):
@@ -1510,6 +1526,7 @@ def append_scoring_event(item: Item, phase: str, window, revision: str, lines, s
         score=score,
         scope=scope,
         part0=part0,
+        offer_only=bool(offer_only),
     )
     session.scoring_events.append(event)
     session.scoring_index[event.id] = event
@@ -1572,14 +1589,19 @@ def off_topic_tally(items: list[Item] | None = None) -> dict[str, int]:
             continue
         several = isinstance(item, Question) and item.parts_total > 0
         missing = empty = rev_bad = outside = over = low_score = low_scope = False
+        index_bad = offer_cited = False
         last = None
         for event_id in support:
             event = event_by_id(event_id)
+            if _indexed_event(event_id) is not event:
+                index_bad = True
             if event is None or event.key != str(item.key):
                 missing = True
                 rev_bad = True
                 continue
             last = event
+            if event.offer_only:
+                offer_cited = True
             if event.scope is None or (several and event.part0 is None) or (not several and event.score is None):
                 missing = True
             measure = event.part0 if several else event.score
@@ -1597,6 +1619,9 @@ def off_topic_tally(items: list[Item] | None = None) -> dict[str, int]:
             if isinstance(event.raw_start, int) and isinstance(event.raw_end, int):
                 if event.raw_end - event.raw_start > ASK_WINDOW_LINES:
                     over = True
+            elif isinstance(event.raw_start, int) and event.lines:
+                if max(event.lines) - event.raw_start + 1 > ASK_WINDOW_LINES:
+                    over = True
         if missing:
             counts["tick_missing_field"] += 1
         if empty:
@@ -1611,7 +1636,7 @@ def off_topic_tally(items: list[Item] | None = None) -> dict[str, int]:
             counts["tick_low_score"] += 1
         if low_scope:
             counts["tick_low_scope"] += 1
-        if last is not None and not _fields_match(item, last):
+        if index_bad or offer_cited or (last is not None and not _fields_match(item, last)):
             counts["tick_inconsistent"] += 1
     return counts
 
@@ -1649,7 +1674,7 @@ def hear_reply(item: Item, phase: str, lines, score, scope, part0) -> int | None
                 and event.score == score and event.scope == scope and event.part0 == part0):
             return event.id
     return append_scoring_event(item, phase, None, rev, ids, score, scope, part0,
-                                span=(min(ids), max(ids) + 1))
+                                span=(min(ids), max(ids) + 1), offer_only=True)
 
 
 def _hear_scores(item: Item, phase: str, lines, scores: dict) -> int | None:
@@ -1680,17 +1705,19 @@ def event_bars_and_bounds(item: Item, event: ScoringEvent) -> bool:
     return max(event.lines) - event.raw_start + 1 <= ASK_WINDOW_LINES
 
 
-def _event_lines_live(event: ScoringEvent) -> bool:
-    """False once a scored line is failed, suspect, missing, or its text has changed."""
+def _event_lines_live(event: ScoringEvent, dead_id: int | None = None) -> bool:
+    """False once a scored line is failed, suspect, missing, rewritten, or just invalidated."""
     by_id = {line["id"]: line for line in session.lines if isinstance(line.get("id"), int)}
     for n in event.lines:
+        if dead_id is not None and n == dead_id:
+            return False
         line = by_id.get(n)
         if line is None or line.get("failed") or line.get("suspect"):
             return False
     return _event_agrees(event)
 
 
-def _once_heard(item: Item) -> bool:
+def _once_heard(item: Item, dead_id: int | None = None) -> bool:
     """An open automatic asked question has a qualifying event that its counted passes do not cite."""
     if not isinstance(item, Question) or item.status != "open" or item.manual or by_hand(item) or not item.asked:
         return False
@@ -1698,9 +1725,47 @@ def _once_heard(item: Item) -> bool:
     for event in getattr(session, "scoring_events", []):
         if event.id in cited or event.key != str(item.key):
             continue
-        if event_bars_and_bounds(item, event) and _event_lines_live(event):
+        if event_bars_and_bounds(item, event) and _event_lines_live(event, dead_id):
             return True
     return False
+
+
+def _late_still_valid(item: Item, dead_id: int | None = None) -> bool:
+    """A late-answer offer still has a live event at the existing early-answer bar."""
+    if not isinstance(item, Question) or item.asked_line is None:
+        return False
+    strong = limits.get("answered", 0.45) + limits.get("strong_margin", 0.15)
+    scope_bar = limits.get("scope", 0.5)
+    several = item.parts_total > 0
+    for event in getattr(session, "scoring_events", []) or []:
+        if not isinstance(event, ScoringEvent) or event.key != str(item.key) or not event.offer_only:
+            continue
+        if not _event_lines_live(event, dead_id):
+            continue
+        measure = event.part0 if several else event.score
+        if not _unit_number(measure) or float(measure) < strong:
+            continue
+        if not _unit_number(event.scope) or float(event.scope) < scope_bar:
+            continue
+        if any(n > item.asked_line for n in event.lines):
+            return True
+    return False
+
+
+def _refresh_early_offers(offered: list[Item], dead_id: int | None) -> None:
+    """Clear an offer whose once-heard, late-answer or scope-blocked source is no longer valid."""
+    for item in offered:
+        if not isinstance(item, Question) or not item.asked or item.status != "open":
+            continue
+        remains = (_once_heard(item, dead_id) or _late_still_valid(item, dead_id)
+                   or scope_blocked_ready(item, limits))
+        if remains:
+            item.early_answer = True
+            if item.late_answer and not _late_still_valid(item, dead_id):
+                item.late_answer = False
+        else:
+            item.early_answer = False
+            item.late_answer = False
 
 
 def offer_once_heard(items: list[Item] | None = None) -> bool:
@@ -3372,7 +3437,9 @@ AUTOMATIC_MARKS = ("screened", "suspect", "injection", "is_question", "asked", "
 def invalidate(line: dict) -> None:
     """A turn's words changed: forget every automatic conclusion drawn from the old words (its checks,
     the questions it was taken to ask, an off-list item it created, and Jev's ticks that rested on it).
-    Owner and AI decisions are kept."""
+    Owner and AI decisions are kept. An offer is cleared when this line was its last valid source."""
+    dead_id = line.get("id") if isinstance(line.get("id"), int) and not isinstance(line.get("id"), bool) else None
+    offered = [item for item in session.questions if getattr(item, "early_answer", False)]
     early_for = line.get("early_for")
     for key in AUTOMATIC_MARKS:
         line.pop(key, None)
@@ -3414,6 +3481,7 @@ def invalidate(line: dict) -> None:
                 clear_decision(item)
             if isinstance(item, Question):
                 item.clear_parts()
+    _refresh_early_offers(offered, dead_id)
     clear_scores()
 
 

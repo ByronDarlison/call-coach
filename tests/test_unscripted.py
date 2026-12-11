@@ -631,6 +631,87 @@ class OracleTests(unittest.TestCase):
         auto, checked = app.automatic_tick_counts([q])
         self.assertEqual((auto, checked), (1, 1))
 
+    def test_low_supporting_scope_high_lifetime_scope_is_rejected(self):
+        q = self._item()
+        entry = _support(q, 0, [12], 0.80, 0.10, None)
+        _tick(q, [entry])
+        q.scope_best = 0.90
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_low_scope"], 1)
+        self.assertEqual(tally["tick_inconsistent"], 0)
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_direct_frozen_event_edit_is_rejected(self):
+        q = self._item()
+        entry = _support(q, 0, [12], 0.80, 0.10, None)
+        event = app.event_by_id(entry)
+        with self.assertRaises(AttributeError):
+            event.scope = 0.90
+        self.assertEqual(event.scope, 0.10)
+        _tick(q, [entry])
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_low_scope"], 1)
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_another_items_event_and_a_missing_id_are_rejected(self):
+        s = fill(session(), 20)
+        q = s.questions[0]
+        other = s.questions[1]
+        q.windows = other.windows = [[0, 20]]
+        entry = _support(other, 0, [12], 0.80, 0.90, None)
+        _tick(q, [entry])
+        tally = app.off_topic_tally([q])
+        self.assertFalse(all(v == 0 for v in tally.values()))
+        q.decision_support = [99999]
+        q.decision_lines = []
+        q.decision_window = q.decision_scope = q.decision_rev = q.decision_part0 = q.decision_score = None
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_missing_field"], 1)
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_index_only_replacement_is_rejected(self):
+        q = self._item()
+        entry = _support(q, 0, [12], 0.80, 0.10, None)
+        real = app.event_by_id(entry)
+        app.session.scoring_index[entry] = app.ScoringEvent(
+            id=real.id, key=real.key, phase=real.phase, window=real.window,
+            raw_start=real.raw_start, raw_end=real.raw_end, revision=real.revision,
+            lines=real.lines, score=real.score, scope=0.90, part0=real.part0, offer_only=False)
+        self.assertEqual(app.event_by_id(entry).scope, 0.10)
+        self.assertEqual(app.session.scoring_events[0].scope, 0.10)
+        _tick(q, [entry])
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_inconsistent"], 1)
+        self.assertGreaterEqual(tally["tick_low_scope"], 1)
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_open_window_spanning_71_lines_is_rejected(self):
+        s = fill(session(), 70)
+        q = s.questions[0]
+        q.windows = [[0, None]]
+        q.asked = True
+        entry = _support(q, 0, [70], 0.80, 0.90, None)
+        event = app.event_by_id(entry)
+        self.assertIsNone(event.raw_end)
+        self.assertEqual(max(event.lines) - event.raw_start + 1, 71)
+        _tick(q, [entry])
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_window_over_cap"], 1)
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_offer_only_event_cited_by_a_tick_is_rejected(self):
+        s = fill(session(), 20)
+        q = s.questions[0]
+        app.mark_asked("1", s.lines[0])
+        q.windows = [[0, 5]]
+        event_id = app.hear_reply(q, "live", [12], 0.90, 0.94, None)
+        self.assertTrue(app.event_by_id(event_id).offer_only)
+        _tick(q, [event_id])
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_inconsistent"], 1)
+        self.assertEqual(q.status, "answered")
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
 
 class ScopeBlockedTests(unittest.TestCase):
     def _asked(self, number, several=False):
@@ -1033,6 +1114,31 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(event.score == 0.20 and event.scope == 0.94 for event in s.scoring_events))
         self.assertFalse(q.early_answer)
         self.assertEqual(q.status, "open")
+
+    def test_rewritten_line_clears_an_offer_with_no_other_source(self):
+        s, q = self._asked()
+        q.windows = [[0, 5]]
+        app.hear_reply(q, "live", [12], 0.90, 0.94, None)
+        self.assertTrue(app.offer_once_heard([q]))
+        self.assertTrue(q.early_answer)
+        self.assertEqual(q.status, "open")
+        s.lines[12]["text"] = "The line was rewritten."
+        app.invalidate(s.lines[12])
+        self.assertFalse(q.early_answer)
+        self.assertEqual(q.status, "open")
+        self.assertNotEqual(q.decided_by, "jev")
+
+    def test_a_second_valid_source_keeps_the_offer(self):
+        s, q = self._asked()
+        q.windows = [[0, 5]]
+        app.hear_reply(q, "live", [12], 0.90, 0.94, None)
+        app.hear_reply(q, "live", [14], 0.88, 0.91, None)
+        self.assertTrue(app.offer_once_heard([q]))
+        s.lines[12]["text"] = "The line was rewritten."
+        app.invalidate(s.lines[12])
+        self.assertTrue(q.early_answer)
+        self.assertEqual(q.status, "open")
+        self.assertNotEqual(q.decided_by, "jev")
 
 
 if __name__ == "__main__":

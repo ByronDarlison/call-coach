@@ -74,6 +74,10 @@ _saved_fd = None
 _dropped = 0
 _attempts = 0
 _settings_before = None
+_settings_dirty = False
+_provenance_recorded = 0
+_recorded_host = None
+_recorded_model = None
 
 
 class ReplayAbort(Exception):
@@ -128,14 +132,78 @@ def _settings_digest() -> str:
 
 
 def _remember_settings() -> None:
-    """Take the settings hash before any request. A later request without it aborts."""
+    """Take the settings hash once, before the client is built. A later call does not move it."""
     global _settings_before
-    _settings_before = _settings_digest()
+    if _settings_before is None:
+        _settings_before = _settings_digest()
 
 
 def _require_settings() -> None:
     if _settings_before is None:
         raise ReplayAbort()
+
+
+def _read_provenance(state: dict) -> None:
+    """Host and model recorded on the saved call, when the state file has both."""
+    global _recorded_host, _recorded_model, _provenance_recorded
+    usage = state.get("usage") if isinstance(state, dict) and isinstance(state.get("usage"), dict) else {}
+    host = state.get("sends_text_to") if isinstance(state, dict) else None
+    model = usage.get("model") if isinstance(usage, dict) else None
+    if isinstance(host, str) and host.strip() and isinstance(model, str) and model.strip():
+        _recorded_host = host.strip()
+        _recorded_model = model.strip()
+        _provenance_recorded = 1
+    else:
+        _recorded_host = None
+        _recorded_model = None
+        _provenance_recorded = 0
+
+
+def _settings_named() -> tuple[str, str]:
+    """Destination host and model named by the settings file now."""
+    import httpx
+    path = _settings_path()
+    data = {}
+    if path is not None and path.exists():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, json.JSONDecodeError):
+            data = {}
+    jev_cfg = data.get("jev") if isinstance(data.get("jev"), dict) else {}
+    url = jev_cfg.get("url") or _default_jev_url()
+    try:
+        host = httpx.URL(str(url)).host or ""
+    except Exception:
+        host = ""
+    model = jev_cfg.get("model")
+    if not isinstance(model, str) or not model:
+        model = "jev-latest"
+    return host, model
+
+
+def _note_provenance() -> None:
+    """Abort when the saved call recorded a host and model and the settings no longer name them."""
+    global _settings_dirty
+    if _provenance_recorded != 1:
+        return
+    host, model = _settings_named()
+    if host != _recorded_host or model != _recorded_model:
+        _settings_dirty = True
+        raise ReplayAbort()
+
+
+def _note_settings() -> None:
+    """Before a post: the file must still match the hash taken before the client. A difference sticks."""
+    global _settings_dirty
+    if _settings_before is None:
+        raise ReplayAbort()
+    if _settings_digest() != _settings_before:
+        _settings_dirty = True
+    if _settings_dirty:
+        raise ReplayAbort()
+    _note_provenance()
 
 
 def _load_runtime(app) -> int:
@@ -256,7 +324,7 @@ def _guard(jev, expected_host: str | None, body_keys: frozenset) -> None:
         original_post = client.post
 
         async def post(url, *args, **kwargs):
-            _require_settings()
+            _note_settings()
             if _outgoing_bad(url, kwargs.get("json"), expected_host, body_keys):
                 raise ReplayAbort()
             _check_caps(jev)
@@ -461,14 +529,17 @@ async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
     session.call_id = "replay"
     session.replay_clock = 0.0
     _remember_settings()
+    _read_provenance(state)
     questions = [app.item_from_record(q, Question) for q in state.get("questions") or []]
     _reset(app, questions)
     loaded = 0
     if os.environ.get("CALL_COACH_REPLAY_STUB"):
         app.jev = _Stub()
+        _note_settings()
         _guard(app.jev, None, frozenset())
     else:
         loaded = _load_runtime(app)
+        _note_settings()
         app.new_jev()
         if app.jev is None:
             emit(f"COUNT settings_loaded={loaded}")
@@ -591,7 +662,8 @@ def _emit_open(app) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    global _saved_fd, _dropped, _attempts, MAX_ATTEMPTS, MAX_INPUT_TOKENS, _settings_before
+    global _saved_fd, _dropped, _attempts, MAX_ATTEMPTS, MAX_INPUT_TOKENS
+    global _settings_before, _settings_dirty, _provenance_recorded, _recorded_host, _recorded_model
     argv = list(sys.argv[1:] if argv is None else argv)
     home = clients = None
     saved_out = saved_err = devnull = None
@@ -602,6 +674,11 @@ def main(argv: list[str] | None = None) -> int:
         _dropped = 0
         _attempts = 0
         before_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+        _settings_before = None
+        _settings_dirty = False
+        _provenance_recorded = 0
+        _recorded_host = None
+        _recorded_model = None
         _remember_settings()
         home = tempfile.mkdtemp(prefix="cc-replay-home-")
         clients = tempfile.mkdtemp(prefix="cc-replay-clients-")
@@ -642,9 +719,10 @@ def main(argv: list[str] | None = None) -> int:
         emit(f"COUNT late_answer_offers={app.late_answer_offer_count()}")
         emit(f"COUNT closing_before_nudge={stats.get('closing_before', 0)}")
         state_same = hashlib.sha256(path.read_bytes()).hexdigest() == before_hash
-        config_same = _settings_digest() == _settings_before
+        config_same = (not _settings_dirty) and _settings_digest() == _settings_before
         emit(f"COUNT state_unchanged={1 if state_same else 0}")
         emit(f"COUNT config_unchanged={1 if config_same else 0}")
+        emit(f"COUNT provenance_recorded={1 if _provenance_recorded else 0}")
         _emit_ticks(app)
         _emit_open(app)
         emit(f"COUNT settings_loaded={stats.get('settings_loaded', 0)}")
