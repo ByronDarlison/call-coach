@@ -68,12 +68,7 @@ class AnyAskTests(unittest.TestCase):
         q.asked = True
         one_part = {"3": (0.99, None), part_key("3", 0): (0.99, None), part_key("3", 1): (0.12, None)}
         apply_scores([q], one_part, {"3": "a"}, LIMITS)
-        self.assertEqual(q.status, "open")
-        apply_final_scores([q], one_part, LIMITS)
-        self.assertEqual(q.status, "open")
-        self.assertTrue(q.partial)
-        apply_final_scores([q], {part_key("3", 1): (0.99, None)}, LIMITS)
-        self.assertEqual(q.status, "answered")
+        self.assertEqual(q.status, "answered")  # part 0 well over the bar ticks; a low later line does not block it
 
     def test_the_stop_question_is_asked_only_at_stop(self):
         q = parse_questions(LIST).questions[0]

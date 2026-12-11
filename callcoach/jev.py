@@ -23,7 +23,7 @@ import httpx
 
 from .review import conversation_evidence, is_conversation_count, requires_conversation_count
 
-SCORING_VERSION = "2026-12-09.1"
+SCORING_VERSION = "2026-12-11.1"
 
 DEFAULTS = {
     "answered": 0.45,  # replay of a real call: see README "How the thresholds were set"
@@ -35,7 +35,8 @@ DEFAULTS = {
     "retry_match": 0.6,  # an unclear turn is asked again against its top three candidates only
     "reask": 0.5,  # a question that would go off the list is checked once more as a re-ask of a listed one...
     "reask_current": 0.35,  # ...with a lower bar for the question being discussed (README, "Re-asks")
-    "part_share": 1.0,  # a question with several lines ticks once this share of its lines is answered
+    "distant_match": 0.9,  # a match more than two questions away needs this probability...
+    "distant_margin": 0.3,  # ...and this lead over the next best
     "scope": 0.5,  # an answer counts only when its timeframe and event match this clearly (README, call-coach#14)
     "stop_any": 0.7,  # at Stop, one clearly answered ask is evidence of partial coverage
     "no_match": 0.6,  # "none of these" must be this clear before a turn can become an off-list question
@@ -234,6 +235,7 @@ class LineCheck:
     is_question: float | None = None
     match: str | None = None  # a listed key, "unclear", "unknown" (no valid answer), or None (clearly not listed)
     match_score: float | None = None
+    match_margin: float | None = None  # top probability minus the runner-up
     candidates: list[str] = field(default_factory=list)  # the likeliest keys, best first
     ending: float | None = None
     substantive: float | None = None
@@ -570,7 +572,8 @@ class JevClient:
             top = probs.get(choice, 0.0)
             runner_up = max((p for k, p in probs.items() if k != choice), default=0.0)
             check.match_score = top
-            clear = top >= self.limits["match"] and top - runner_up >= self.limits["match_margin"]
+            check.match_margin = top - runner_up
+            clear = top >= self.limits["match"] and check.match_margin >= self.limits["match_margin"]
             check.match = choice.replace("-", ".") if clear else "unclear"
         return check
 
@@ -589,8 +592,9 @@ class JevClient:
         return groups + ([current] if current else [])
 
     async def which_of(self, text: str, context: list[dict], items: list, parents: dict[str, str],
-                       terms: list[str] | None = None) -> tuple[str | None, float]:
-        """Second look at an unclear turn: only its likeliest few candidates. Returns (key, probability)."""
+                       terms: list[str] | None = None) -> tuple[str | None, float, float]:
+        """Second look at an unclear turn: only its likeliest few candidates.
+        Returns (key, probability, runner-up probability)."""
         criteria = {i.key.replace(".", "-"): fit_units(f"{i.text} (a follow-up to: {parents[i.key]})" if i.key in parents
                                                        else i.text, MAX_CRITERION_UNITS) for i in items}
         criteria["none"] = "None of these"
@@ -603,10 +607,12 @@ class JevClient:
                              "or continuing it from the turns before? Pick none if it is a different question.")}})
         which = (answers or {}).get("which") or {}
         choice = which.get("choice")
-        prob = _prob((which.get("probabilities") or {}).get(choice))
+        probs = {k: p for k, v in (which.get("probabilities") or {}).items() if (p := _prob(v)) is not None}
+        prob = probs.get(choice) if choice is not None else None
+        runner = max((p for k, p in probs.items() if k != choice), default=0.0)
         if choice in criteria and choice != "none" and prob is not None:
-            return choice.replace("-", "."), prob
-        return None, 0.0
+            return choice.replace("-", "."), prob, runner
+        return None, 0.0, 0.0
 
     async def restates(self, text: str, context: list[dict], items: list,
                        terms: list[str] | None = None) -> dict[str, float]:
@@ -676,17 +682,96 @@ def bar_for(item, limits: dict) -> float:
     return limits["answered"] if asked else limits["unasked"]
 
 
+# None until a replay installs a hook. The app never sets this. Keyword arguments only.
+# Values are ints, floats, None, or a word from TRACE_WORDS. Anything else is dropped.
+# An exception from the hook is swallowed so it cannot change a score.
+trace = None
+TRACE_WORDS = frozenset({"live", "stop", "scope_gate", "parts", "whole", "none"})
+
+
+def emit_trace(**kwargs) -> None:
+    """Forward a scoring event to jev.trace. Numbers and fixed words only."""
+    hook = trace
+    if hook is None:
+        return
+    try:
+        clean = {}
+        for key, value in kwargs.items():
+            if isinstance(value, bool) or value is None:
+                clean[key] = None if isinstance(value, bool) else value
+            elif isinstance(value, int):
+                clean[key] = value
+            elif isinstance(value, float):
+                clean[key] = value if math.isfinite(value) else None
+            elif isinstance(value, str) and value in TRACE_WORDS:
+                clean[key] = value
+        hook(**clean)
+    except Exception:
+        return
+
+
 def parts_needed(total: int, limits: dict) -> int:
-    """How many lines of a question with several must be answered before it ticks."""
-    return max(1, math.ceil(total * limits["part_share"] - 1e-9))
+    """Kept so older batch-size checks still run. Ticks no longer use it.
+    A config that still names part_share is ignored, so the old share of 1.0 is the fallback."""
+    share = limits.get("part_share", 1.0)
+    try:
+        share = float(share)
+    except (TypeError, ValueError):
+        share = 1.0
+    return max(1, math.ceil(total * share - 1e-9))
 
 
-def apply_parts(item, scores: dict, rev: str | None, limits: dict, evidence=None) -> bool:
+def _evidence_ids(evidence, key: str) -> list[int]:
+    raw = evidence.get(key, []) if isinstance(evidence, dict) else (evidence or [])
+    return [i for i in raw if isinstance(i, int)]
+
+
+def _inside_window(item, window, ids: list[int]) -> list[int]:
+    """Keep only line ids that fall inside the named window. A lead-in before the start is not evidence."""
+    spans = getattr(item, "windows", None) or []
+    if not isinstance(window, int) or window < 0 or window >= len(spans):
+        return list(ids)
+    start, end = spans[window]
+    return [i for i in ids if i >= start and (end is None or i < end)]
+
+
+def support_record(window, revision: str, lines, score, scope, part0) -> dict:
+    """One counted pass: its window, the revision of that window, its own line ids, and that pass's numbers."""
+    return {"window": window, "revision": revision, "lines": list(lines),
+            "score": score, "scope": scope, "part0": part0}
+
+
+def note_returned(item, scores: dict) -> None:
+    """Remember the highest returned values before any scope gate. Neither one changes a tick."""
+    values = []
+    answered = scores.get(item.key, (None, None))[0]
+    if isinstance(answered, (int, float)) and not isinstance(answered, bool):
+        values.append(float(answered))
+    for n in range(len(scored_parts(item))):
+        part = scores.get(part_key(item.key, n), (None, None))[0]
+        if isinstance(part, (int, float)) and not isinstance(part, bool):
+            values.append(float(part))
+    if values:
+        item.raw_best = max(values) if item.raw_best is None else max(item.raw_best, max(values))
+    if item.key + "/scope" in scores:
+        scope = scores[item.key + "/scope"][0]
+        if isinstance(scope, (int, float)) and not isinstance(scope, bool):
+            item.scope_best = float(scope) if item.scope_best is None else max(item.scope_best, float(scope))
+
+
+def _question_number(item):
+    number = getattr(item, "number", None)
+    return number if isinstance(number, int) else None
+
+
+def apply_parts(item, scores: dict, rev: str | None, limits: dict, evidence=None, *,
+                window=None, scope=None) -> bool:
     """Count the answered lines of a question with several. A line counts once it has been over the bar on
     two different pieces of evidence (or one well over it); at Stop (rev None) one pass is enough.
     evidence gives the transcript line ids each score was read from (a list for all keys, or a dict by
     key); every score over the bar keeps its ids in part_lines, so a correction to any of them reopens a
-    tick that rested on them. Returns True when enough lines are answered for the question to tick."""
+    tick that rested on them. Returns True when part 0 is covered. Other lines never block the tick.
+    A counted part-0 hit during the call appends its own support record."""
     total = len(scored_parts(item))
     if not total or not hasattr(item, "part_best"):
         return False
@@ -699,13 +784,16 @@ def apply_parts(item, scores: dict, rev: str | None, limits: dict, evidence=None
         score = scores.get(key, (None, None))[0]
         if score is None:
             continue
+        ids = _evidence_ids(evidence, key)
         if score >= bar or score >= item.part_best[n]:
             # Keep the evidence of every score that can count: over today's bar, or the best kept so far,
-            # which counts later if the bar drops (the question is asked) or the stretch is shortened.
-            ids = evidence.get(key, []) if isinstance(evidence, dict) else (evidence or [])
+            # which counts later if the bar drops (the question is asked) or the window is shortened.
             item.part_lines[n] = sorted(set(item.part_lines[n]) | set(ids))
         item.part_best[n] = max(item.part_best[n], score)
         if score >= bar and (rev is None or rev not in item.part_counted[n]):  # each evidence counts once,
+            if n == 0 and rev is not None:
+                item.decision_support.append(support_record(
+                    window, rev, _inside_window(item, window, ids), score, scope, score))
             item.part_hits[n] += 1                                              # even when it comes back
             item.part_revs[n] = rev or ""
             if rev is not None:
@@ -713,52 +801,100 @@ def apply_parts(item, scores: dict, rev: str | None, limits: dict, evidence=None
     covered = [n for n in range(total) if item.part_best[n] >= bar and (
         rev is None or item.part_hits[n] >= limits["passes"] or item.part_best[n] >= bar + limits["strong_margin"])]
     item.part_covered, item.parts_answered = covered, len(covered)
-    return len(covered) >= parts_needed(total, limits)
+    return 0 in covered
+
+
+def _scope_value(scores: dict, key: str):
+    if key + "/scope" not in scores:
+        return None
+    return scores[key + "/scope"][0]
+
+
+def _trace_item(item, *, window, length, phase, scope, answered, part0, branch) -> None:
+    emit_trace(q=_question_number(item), i=window if isinstance(window, int) else None,
+               win=window if isinstance(window, int) else None,
+               length=length if isinstance(length, int) else None,
+               phase=phase, scope=scope, answered=answered, p0=part0, branch=branch)
 
 
 def apply_scores(items: list, scores: dict, revisions: dict[str, str], limits: dict,
-                 evidence: list[int] | None = None) -> bool:
+                 evidence: list[int] | None = None, window_index: dict | None = None,
+                 phase: str = "live") -> bool:
     """Update items from one Jev pass. Returns True when anything visible changed (a tick or the next pick).
-    A single-part item ticks after two passes over its bar on different evidence, or one well over it. A
-    multipart item uses its individual part scores (see apply_parts). A change
-    in what the page shows as partly answered also counts as a change."""
+    A single-line item ticks after two passes over its bar on different evidence, or one well over it.
+    A question with several lines ticks when part 0 is covered. Other lines, and the whole-question score,
+    never block that tick. A change in what the page shows as partly answered also counts as a change."""
     changed = False
+    indexes = window_index or {}
+    ids = list(evidence or [])
     for item in items:
         shown = (item.partial, getattr(item, "part_covered", None))
         answered, fit = scores.get(item.key, (None, None))
         if fit is not None:
             item.fit_score = fit  # next-question fit is useful even when there is no scoped answer yet
-        if item.key + "/scope" in scores:
-            scope = scores[item.key + "/scope"][0]
-            if scope is None or scope < limits.get("scope", DEFAULTS["scope"]):
-                continue
+        note_returned(item, scores)
+        scope = _scope_value(scores, item.key)
+        window = indexes.get(item.key)
+        part0 = scores.get(part_key(item.key, 0), (None, None))[0] if scored_parts(item) else None
+        if item.key + "/scope" in scores and (scope is None or scope < limits.get("scope", DEFAULTS["scope"])):
+            _trace_item(item, window=window, length=len(ids), phase=phase, scope=scope,
+                        answered=answered, part0=part0, branch="scope_gate")
+            continue
         rev = revisions.get(item.key, "")
-        parts_done = apply_parts(item, scores, rev, limits, evidence)
+        parts_done = apply_parts(item, scores, rev, limits, evidence, window=window, scope=scope)
         if answered is not None:  # else Jev gave no valid answer: keep the last good score, not a zero
             item.answered_score = answered
             item.best_score = max(item.best_score, answered)
         changed |= (item.partial, getattr(item, "part_covered", None)) != shown
         if item.manual or item.status != "open" or by_hand(item):
+            _trace_item(item, window=window, length=len(ids), phase=phase, scope=scope,
+                        answered=answered, part0=part0, branch="none")
             continue
         whole = False
-        if answered is not None:  # the main point and the lines are scored in separate requests: either may fail
+        several = bool(scored_parts(item))
+        if answered is not None and not several:
             bar = bar_for(item, limits)
             if answered >= bar and rev not in item.counted_revs:  # each evidence counts once, even when a
-                item.high_passes += 1                             # stretch closes back to it later
+                item.high_passes += 1                             # window closes back to it later
                 item.evidence_rev = rev
                 item.counted_revs.append(rev)
+                item.decision_support.append(support_record(
+                    window, rev, _inside_window(item, window, ids), answered, scope, None))
             whole = item.high_passes >= limits["passes"] or answered >= bar + limits["strong_margin"]
-        if parts_done or (whole and not scored_parts(item)):
+        branch = "none"
+        if several and parts_done:
+            branch = "parts"
+        elif whole and not several:
+            branch = "whole"
+        _trace_item(item, window=window, length=len(ids), phase=phase, scope=scope,
+                    answered=answered, part0=part0, branch=branch)
+        if (several and parts_done) or (whole and not several):
             item.decide("answered", "jev", decision_score(item, answered))
+            _copy_support(item)
             changed = True
     return changed
 
 
+def _copy_support(item) -> None:
+    """The singular decision fields are the last counted pass. decision_lines may be the union."""
+    support = list(getattr(item, "decision_support", None) or [])
+    if not support:
+        return
+    last = support[-1]
+    item.decision_window = last.get("window")
+    item.decision_rev = last.get("revision")
+    item.decision_scope = last.get("scope")
+    item.decision_part0 = last.get("part0")
+    if last.get("score") is not None:
+        item.decision_score = last.get("score")
+
+
 def decision_score(item, answered: float | None) -> float | None:
-    """The score a tick is recorded with: the main point's, else the best line's."""
+    """The score a tick is recorded with: the main point's, else part 0."""
     if answered is not None:
         return answered
-    return max(getattr(item, "part_best", None) or [], default=None)
+    best = getattr(item, "part_best", None) or []
+    return best[0] if best else None
 
 
 ELSEWHERE = "jev, answered elsewhere"
@@ -766,38 +902,74 @@ JEV_DECIDERS = ("jev", "jev at stop", ELSEWHERE)  # automatic ticks: a correctio
 
 
 def answered_inside(item, inside: dict, limits: dict) -> bool:
-    """Whether the scores read from the question's own stretch (from where it was asked) carry its tick."""
+    """Whether the scores read from the question's own windows carry its tick.
+    A question with several lines is carried when part 0 meets the bar. Other lines do not."""
     bar = bar_for(item, limits)
-    total = len(scored_parts(item))
-    if total:
-        hits = sum(1 for n in range(total) if (inside.get(part_key(item.key, n), (None,))[0] or -1) >= bar)
-        return hits >= parts_needed(total, limits)
+    if scored_parts(item):
+        return (inside.get(part_key(item.key, 0), (None,))[0] or -1) >= bar
     return (inside.get(item.key, (None,))[0] or -1) >= bar
 
 
+def _offer_early(item, answered, scope, limits: dict) -> None:
+    """Evidence outside the question's own windows may be offered for a hand tick. It never ticks."""
+    if item.manual or item.status != "open" or by_hand(item):
+        return
+    scope_bar = limits.get("scope", DEFAULTS["scope"])
+    strong = limits.get("answered", DEFAULTS["answered"]) + limits.get("strong_margin", DEFAULTS["strong_margin"])
+    if answered is None or answered < strong:
+        return
+    if scope is not None and scope < scope_bar:
+        return
+    item.early_answer = True
+
+
 def apply_final_scores(items: list, scores: dict, limits: dict, sources: dict | None = None,
-                       inside: dict | None = None) -> None:
+                       inside: dict | None = None, support: dict | None = None) -> None:
     """At Stop there is no second pass to wait for, so one score over the bar is enough to tick. sources
     gives, by key, the transcript line ids each best score was read from. An answer to one of a question's
-    asks, given anywhere in the call, is partial evidence once over stop_any. A multipart question
-    needs its individual parts to meet the completion bar, just as during the live pass. inside holds the
-    scores read from each question's own stretch only; a tick they do not carry rests on an answer given
-    elsewhere in the call (before the question was asked, or under another one) and is labelled so."""
+    asks, given anywhere in the call, is partial evidence once over stop_any. A question with several lines
+    ticks when part 0 is covered. inside holds the scores read from each question's own windows only.
+    A result those windows do not carry sets early_answer and does not tick. support holds one record per
+    item, from the own-window job that supplied the counted score."""
+    held = support or {}
     for item in items:
-        if item.key + "/scope" in scores:
-            scope = scores[item.key + "/scope"][0]
-            if scope is None or scope < limits.get("scope", DEFAULTS["scope"]):
-                continue
+        note_returned(item, scores)
+        scope = _scope_value(scores, item.key)
         answered = scores.get(item.key, (None, None))[0]
+        part0 = scores.get(part_key(item.key, 0), (None, None))[0] if scored_parts(item) else None
+        entry = held.get(item.key)
+        window = entry.get("window") if isinstance(entry, dict) else None
+        ids = (sources or {}).get(item.key) or []
+        span = len(ids) if isinstance(ids, list) else 0
+        if item.key + "/scope" in scores and (scope is None or scope < limits.get("scope", DEFAULTS["scope"])):
+            _trace_item(item, window=window, length=span, phase="stop", scope=scope,
+                        answered=answered, part0=part0, branch="scope_gate")
+            continue
         any_ask = scores.get(any_key(item.key), (None, None))[0]
         parts_done = apply_parts(item, scores, None, limits, sources or {})
         if answered is not None:
             item.answered_score = answered
             item.best_score = max(item.best_score, answered)
         if item.manual or item.status != "open" or by_hand(item):
+            _trace_item(item, window=window, length=span, phase="stop", scope=scope,
+                        answered=answered, part0=part0, branch="none")
             continue
-        if parts_done or (not scored_parts(item) and answered is not None and answered >= bar_for(item, limits)):
-            label = "jev at stop" if answered_inside(item, inside or {}, limits) else ELSEWHERE
-            item.decide("answered", label, decision_score(item, answered))
-        elif any_ask is not None and any_ask >= limits.get("stop_any", DEFAULTS["stop_any"]):
-            item.partial_at_stop = True
+        several = bool(scored_parts(item))
+        would_tick = (several and parts_done) or (
+            not several and answered is not None and answered >= bar_for(item, limits))
+        if would_tick and answered_inside(item, inside or {}, limits):
+            if entry:
+                item.decision_support = [entry]
+            item.decide("answered", "jev at stop", decision_score(item, answered))
+            _copy_support(item)
+            _trace_item(item, window=window, length=span, phase="stop", scope=scope,
+                        answered=answered, part0=part0, branch="parts" if several else "whole")
+        elif would_tick:
+            item.early_answer = True
+            _trace_item(item, window=window, length=span, phase="stop", scope=scope,
+                        answered=answered, part0=part0, branch="none")
+        else:
+            _trace_item(item, window=window, length=span, phase="stop", scope=scope,
+                        answered=answered, part0=part0, branch="none")
+            if any_ask is not None and any_ask >= limits.get("stop_any", DEFAULTS["stop_any"]):
+                item.partial_at_stop = True

@@ -4,7 +4,6 @@ pass labels an answer it credits from elsewhere in the call. All transcript text
 import unittest
 
 from callcoach import app
-from callcoach.jev import ELSEWHERE
 
 from .test_core import FakeJev, line
 from .test_scoring_cache import Scripted, session
@@ -67,8 +66,9 @@ class AnswerBeforeQuestionTests(unittest.IsolatedAsyncioTestCase):
         app.jev = AnswerIn(1)
         await app.final_scores()
         q3 = s.questions[2]
-        self.assertEqual((q3.status, q3.decided_by), ("answered", ELSEWHERE))
-        self.assertIn(1, q3.decision_lines)
+        self.assertEqual(q3.status, "open")  # the earlier answer is outside question 3's own window
+        self.assertTrue(q3.early_answer)
+        self.assertNotIn(1, q3.decision_lines)
 
     async def test_stop_keeps_the_plain_label_for_an_answer_in_its_own_stretch(self):
         s = self.call()

@@ -10,8 +10,8 @@ How a call flows:
    interviewer asked, whether it is a new substantive question, whether the answer has something worth a
    follow-up, and whether the interviewer is wrapping up. Only turns that passed that screen are used for
    anything automatic; the rest stay visible and are left to the interviewer.
-4. Every few seconds Jev scores each asked question against its own stretch of the call (from where it
-   was asked until the interviewer moved on), and every 12 seconds the unasked ones against the latest talk.
+4. Every few seconds Jev scores each asked question against each of its own answer windows (one per
+   time it was asked, capped at 60 lines), and every 12 seconds the unasked ones against the latest talk.
 5. Stop transcribes what was already heard, runs one last check and saves. The call is also written to a
    private folder every few seconds, so a crash loses at most that, plus speech not yet transcribed.
 
@@ -43,7 +43,8 @@ from . import closeout, focus, security, store
 from .audio import Pipeline, Segment
 from .review import DATE, answer_review, date_reviews, date_value, plan_review, plan_review_dates
 from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
-                  score_names, scored_parts, scores_from_names, thresholds, turns_json, by_hand, JEV_DECIDERS)
+                  score_names, scored_parts, scores_from_names, support_record, note_returned, thresholds,
+                  turns_json, by_hand, JEV_DECIDERS)
 from .doctor import model_path
 from .questions import (MAX_FILE_BYTES, Followup, Item, Question, parse_questions, render_results,
                         render_transcript)
@@ -63,6 +64,8 @@ KEEP_OLD_EVIDENCE = 32  # cached answers kept for evidence no longer in use, new
 BATCH_LINES = 12  # wait_for_update returns after this many new lines even with nothing flagged
 JUMP_FIT = 0.85  # Jev may jump ahead of list order only when a later question fits this well...
 JUMP_MARGIN = 0.3  # ...and fits this much better than the next question in order
+ASK_WINDOW_LINES = 60  # one ask's window never runs longer than this
+DISTANT_GAP = 2  # a listed match farther than this from both anchors is distant
 MERGE_GAP = 3.0  # seconds of call audio: same-speaker speech this close together is one turn
 BACKCHANNEL_WORDS = 3  # a "yeah" from the other person does not split a turn
 CUT_WAIT = 14.0  # a turn cut at 12 seconds waits this long for the rest of it
@@ -198,25 +201,114 @@ class Session:
             return self.lines[line_id]
         return None
 
-    # ---------- question stretches, derived from the asked events in conversation order ----------
+    # ---------- per-ask windows, derived from the asked events in conversation order ----------
 
-    def stretch(self, item: Item) -> tuple[int, int | None] | None:
-        """(first line where it was asked, line where the interviewer moved on, or None while it is current).
-        A listed question's stretch ends at the next listed question; a follow-up's at any other question."""
+    def closing_section_name(self) -> str | None:
+        """The section of the last question that has a section."""
+        for question in reversed(self.questions):
+            if question.section:
+                return question.section
+        return None
+
+    def closing_guard_active(self) -> bool:
+        """Hold Closing back only when a length is set, the list has two sections, and the nudge has not fired."""
+        if not self.planned_minutes or self.closing_nudged:
+            return False
+        sections = {q.section for q in self.questions if q.section}
+        return len(sections) >= 2
+
+    def in_guarded_closing(self, item: Item) -> bool:
+        if not self.closing_guard_active():
+            return False
+        section = self.closing_section_name()
+        if section is None:
+            return False
+        if isinstance(item, Question):
+            return item.section == section
+        parent = item.parent_number
+        if parent is None:
+            return False
+        question = next((q for q in self.questions if q.number == parent), None)
+        return question is not None and question.section == section
+
+    def windows(self, item: Item) -> list[list]:
+        """One [start, end] window per ask that is not already inside an open window.
+        end is the next qualifying ask, or start plus 60 lines, or None while the latest window is still growing.
+        A re-ask inside an open window does not open another, and the cap stays on the original start.
+        An early line is its own window and closes at the real ask, so it is not one continuous stretch."""
         asks = sorted(e.line for e in self.asked if e.key == item.key)
-        if not asks:
-            return None
+        events: list[tuple[int, str]] = []
+        if item.early_line is not None:
+            events.append((item.early_line, "early"))
+        events.extend((line, "ask") for line in asks)
+        events.sort()
         is_main = isinstance(item, Question)
-        end = next((e.line for e in sorted(self.asked)
-                    if e.line > asks[-1] and e.key != item.key and (e.is_main or not is_main)), None)
-        return asks[0], end
+        closers = sorted(e.line for e in self.asked if e.key != item.key and (e.is_main or not is_main))
+        last_id = self.lines[-1]["id"] if self.lines else None
+        spans: list[list] = []
+        for start, kind in events:
+            if spans:
+                prev_start, prev_end = spans[-1]
+                cap = prev_start + ASK_WINDOW_LINES
+                if prev_end is None and start >= cap:
+                    spans[-1][1] = cap
+                    prev_end = cap
+                if prev_end is None or start < prev_end:
+                    continue
+            end = self._window_end(start, kind, asks, closers, last_id)
+            spans.append([start, end])
+        if item.review_after is not None:
+            clipped = []
+            for start, end in spans:
+                if end is not None and end <= item.review_after:
+                    continue
+                new_start = max(start, item.review_after)
+                if end is not None and new_start >= end:
+                    continue
+                clipped.append([new_start, end])
+            spans = clipped or [[item.review_after, None]]
+        return spans
+
+    @staticmethod
+    def _window_end(start: int, kind: str, asks: list[int], closers: list[int], last_id: int | None):
+        cap = start + ASK_WINDOW_LINES
+        bounds = []
+        if kind == "early":
+            own = next((line for line in asks if line > start), None)
+            if own is not None:
+                bounds.append(own)
+        closer = next((line for line in closers if line > start), None)
+        if closer is not None:
+            bounds.append(closer)
+        reached_cap = last_id is not None and last_id >= cap - 1
+        if reached_cap:
+            bounds.append(cap)
+        if not bounds:
+            return None
+        end = min(bounds)
+        return end if end > start else start + 1
 
     def refresh_stretches(self) -> None:
+        """Recompute windows from asked events. asked_line stays the first real ask, not an early line."""
         for item in self.items():
-            span = self.stretch(item)
-            if span:
+            spans = self.windows(item)
+            item.windows = spans
+            real = sorted(e.line for e in self.asked if e.key == item.key)
+            if real:
                 item.asked = True
-                item.asked_line, item.stretch_end = span
+                item.asked_line = real[0]
+                item.stretch_end = spans[-1][1] if spans else None
+            else:
+                item.asked = False
+                item.asked_line = None
+                item.stretch_end = None
+
+    def stretch(self, item: Item) -> tuple[int, int | None] | None:
+        """The first real ask and the end of the last window, for views that still read one span."""
+        self.refresh_stretches() if not item.windows and any(e.key == item.key for e in self.asked) else None
+        if item.asked_line is None:
+            return None
+        return item.asked_line, item.stretch_end
 
     # ---------- what to ask next ----------
 
@@ -225,29 +317,55 @@ class Session:
         """Still worth asking: open, and not already heard being asked."""
         return item.status == "open" and not item.asked and not getattr(item, "asked_live", False)
 
+    def in_order_question(self) -> Question | None:
+        """The earliest eligible question that the Closing guard is not holding back."""
+        return next((q for q in self.questions if self.eligible(q) and not self.in_guarded_closing(q)), None)
+
     def next_item(self):
-        """The AI's pick, else the next question in list order after the one the interviewer is on (then
-        any passed over), unless Jev has strong evidence the other person is already on a later question.
-        Once every listed question is done, open follow-ups."""
+        """The AI's pick, else the earliest open question not yet asked. A jump needs the strong fit bar
+        and stays out of the guarded Closing section. Once every unguarded question is done, open
+        follow-ups, else wait for the Closing nudge."""
         while self.next_override:
             try:
                 picked = self.find(self.next_override)
-                if self.eligible(picked):
+                if self.eligible(picked) and not self.in_guarded_closing(picked):
                     return picked, "ai"
             except RuntimeError:
                 pass
             self.next_override = self.next_queue.pop(0) if self.next_queue else None
-        candidates = [i for i in self.items() if self.eligible(i)]
-        current = self.current_number
-        after = [q for q in self.questions if q.number > current and self.eligible(q)]
-        in_order = after[0] if after else next((q for q in self.questions if self.eligible(q)), None)
-        if in_order is None:
-            return (candidates[0], "order") if candidates else (None, None)
-        best = max(candidates, key=lambda i: i.fit_score, default=None)
-        if best and best is not in_order and best.fit_score >= JUMP_FIT \
-                and best.fit_score - in_order.fit_score >= JUMP_MARGIN:
-            return best, "jev"
-        return in_order, "order"
+        in_order = self.in_order_question()
+        if in_order is not None:
+            candidates = [i for i in self.items()
+                          if self.eligible(i) and not self.in_guarded_closing(i) and not i.early_answer]
+            best = max(candidates, key=lambda i: i.fit_score, default=None)
+            if best and best is not in_order and best.fit_score >= JUMP_FIT \
+                    and best.fit_score - in_order.fit_score >= JUMP_MARGIN:
+                return best, "jev"
+            if in_order.early_answer:
+                return in_order, "early"
+            if in_order.number < self.current_number:
+                return in_order, "back"
+            return in_order, "order"
+        follow = next((i for i in self.items()
+                       if self.eligible(i) and not isinstance(i, Question) and not self.in_guarded_closing(i)), None)
+        if follow is not None:
+            return follow, "order"
+        if any(self.eligible(q) and self.in_guarded_closing(q) for q in self.questions):
+            return None, "closing_wait"
+        return None, None
+
+    def next_payload(self, nxt: Item | None, picked_by: str | None) -> dict | None:
+        if nxt is None and picked_by == "closing_wait":
+            return {"key": None, "text": "Nothing new before Closing", "kind": "", "by": "closing_wait",
+                    "parent": None, "parts": [], "notes": [], "intro": []}
+        if nxt is None:
+            return None
+        parent = next((q.text for q in self.questions if any(nxt is f for f in q.followups)), None)
+        payload = {"key": nxt.key, "text": nxt.text, "kind": self.describe(nxt), "by": picked_by,
+                   "parent": parent}
+        if isinstance(nxt, Question):
+            payload.update(nxt.guide())
+        return payload
 
     def describe(self, item: Item) -> str:
         if isinstance(item, Question):
@@ -264,9 +382,11 @@ class Session:
                 "asked": item.asked, "partial": item.partial, "manual": item.manual,
                 "decided_by": item.decided_by, "answered_score": round(item.answered_score, 2),
                 "best_score": round(item.best_score, 2), "fit_score": round(item.fit_score, 2),
-                "skip_reason": item.skip_reason}
+                "skip_reason": item.skip_reason, "early_answer": bool(item.early_answer),
+                "not_checked": bool(item.not_checked)}
         if isinstance(item, Question) and item.parts_total:
-            view.update(parts_answered=item.parts_answered, parts_total=item.parts_total)
+            view.update(parts_answered=item.parts_answered, parts_total=item.parts_total,
+                        parts_state=item.parts_state())
         if isinstance(item, Followup):
             view.update(source=item.source, asked_live=item.asked_live, from_line=item.from_line)
         if review_lines is not None:
@@ -281,7 +401,8 @@ class Session:
         q = next((q for q in self.questions if q.number == number), None)
         if q is None or q.status != "open" or not (q.notes or len(q.parts) > 1):
             return None
-        return {"key": q.key, "number": q.number, "parts": list(q.parts), "notes": list(q.notes)}
+        return {"key": q.key, "number": q.number, "parts": list(q.parts), "notes": list(q.notes),
+                "parts_state": q.parts_state()}
 
     def snapshot(self, with_transcript: bool = True, with_review: bool = True) -> dict:
         self.refresh_stretches()
@@ -295,10 +416,7 @@ class Session:
             "file": str(self.questions_path) if self.questions_path else None,
             "state": self.state, "running": self.running, "status": self.status, "severity": self.severity,
             "health": self.health, "saved": self.saved, "problems": self.problems,
-            "next": {"key": nxt.key, "text": nxt.text, "kind": self.describe(nxt), "by": picked_by,
-                     "parent": next((q.text for q in self.questions if any(nxt is f for f in q.followups)),
-                                    None),
-                     **(nxt.guide() if isinstance(nxt, Question) else {})} if nxt else None,
+            "next": self.next_payload(nxt, picked_by),
             "current": self.current_view(),
             "notices": self.notices,
             "questions": [dict(self.item_view(q, review_lines, plan_dates), number=q.number, section=q.section,
@@ -609,11 +727,68 @@ def match_candidates() -> list[Item]:
     return [i for q in ordered for i in [q, *q.followups] if i.status != "skipped"]
 
 
+def generic_turn(text: str) -> bool:
+    """A short or generic interviewer turn: fewer than 6 words, or fewer than 3 content words."""
+    tokens = words(text or "")
+    if len(tokens) < 6:
+        return True
+    drop = _STRONG_WORD | _AUX_WORD | _FILLER_WORD | _TAG_WORD | _STOP_WORD
+    return len(tokens - drop) < 3
+
+
+def _listed_match(match) -> bool:
+    return bool(match) and match not in ("unclear", "unknown")
+
+
+def match_anchor_numbers() -> list[int]:
+    anchors = []
+    if session.current_number:
+        anchors.append(session.current_number)
+    in_order = session.in_order_question()
+    if in_order is not None:
+        anchors.append(in_order.number)
+    return anchors
+
+
+def distant_match(key: str) -> bool:
+    """True when a listed match is more than DISTANT_GAP from both anchors, or it enters guarded Closing."""
+    try:
+        item = session.find(key)
+    except RuntimeError:
+        return False
+    if session.in_guarded_closing(item):
+        return True
+    number = item.number if isinstance(item, Question) else item.parent_number
+    if number is None:
+        return False
+    anchors = match_anchor_numbers()
+    if not anchors:
+        return False
+    return min(abs(number - anchor) for anchor in anchors) > DISTANT_GAP
+
+
+def _accept_distant(key: str, prob: float, margin: float) -> bool:
+    if not distant_match(key):
+        return True
+    return prob >= limits["distant_match"] and margin >= limits["distant_margin"]
+
+
+def _retry_result(result) -> tuple:
+    """which_of returns (key, probability, runner-up). Older stand-ins return two values."""
+    if isinstance(result, tuple) and len(result) >= 3:
+        return result[0], result[1], result[2]
+    if isinstance(result, tuple) and len(result) == 2:
+        return result[0], result[1], 0.0
+    return None, 0.0, 0.0
+
+
 async def classify_interviewer(line: dict):
     """Ask Jev about an interviewer turn against the nearest questions first, then the rest of a long
-    list. An unclear answer is asked again against its likeliest three. The screening scores come from
-    the first request; the match from the first group that settles it."""
+    list. An unclear answer is asked again against its likeliest three. A short or generic turn cannot
+    match a listed question on any path. A distant match needs the stronger bar. The screening scores
+    come from the first request; the match from the first group that settles it."""
     context, parents = context_before(line), session.parent_texts()
+    generic = generic_turn(line["text"])
     first, outcomes = None, []
     for group in jev.matching_groups(line["text"], context, match_candidates(), parents, session.terms) or [[]]:
         check = await jev.check_interviewer_turn(line["text"], context, group, parents, session.terms)
@@ -622,20 +797,28 @@ async def classify_interviewer(line: dict):
                 first.match = "unknown"  # part of the list was not searched: never treat it as off-list
             return first
         first = first or check
-        if check.match == "unclear" and check.candidates:
-            key, prob = await jev.which_of(line["text"], context, [session.find(k) for k in check.candidates],
-                                           parents, session.terms)
-            if key and prob >= limits["retry_match"]:
-                first.match, first.match_score = key, prob
+        if generic and _listed_match(check.match):
+            check.match = "unclear"
+        if check.match == "unclear" and check.candidates and not generic:
+            key, prob, runner = _retry_result(await jev.which_of(
+                line["text"], context, [session.find(k) for k in check.candidates], parents, session.terms))
+            if key and prob >= limits["retry_match"] and _accept_distant(key, prob, prob - runner):
+                first.match, first.match_score, first.match_margin = key, prob, prob - runner
                 line["matched_on_retry"] = True
                 return first
+        if _listed_match(check.match):
+            margin = check.match_margin if check.match_margin is not None else 0.0
+            if _accept_distant(check.match, check.match_score or 0.0, margin):
+                first.match, first.match_score = check.match, check.match_score
+                return first
+            check.match = "unclear"
         if check.match not in (None, "unclear", "unknown"):
             first.match, first.match_score = check.match, check.match_score
             return first
         outcomes.append(check.match)
     # No group matched. Off the list only if every group clearly said "none of these".
     first.match = "unknown" if "unknown" in outcomes else "unclear" if "unclear" in outcomes else None
-    if first.match in (None, "unclear") and (first.is_question or 0) >= limits["question"]:
+    if not generic and first.match in (None, "unclear") and (first.is_question or 0) >= limits["question"]:
         reask = await find_reask(line, context)
         if reask:
             first.match, first.match_score = reask
@@ -651,6 +834,8 @@ async def find_reask(line: dict, context: list[dict]) -> tuple[str, float] | Non
     comes back to a listed question in other words, or puts the answer back as a check. Re-asks are worded
     unlike the list, so the matching check often calls them a different question. The question being
     discussed needs less (reask_current) than the others (reask). Returns (key, probability) or None."""
+    if generic_turn(line["text"]):
+        return None
     current = session.current_number
     listed = sorted((q for q in session.questions if q.status != "skipped"),
                     key=lambda q: (q.number != current, abs(q.number - current), q.number))[:REASK_CANDIDATES]
@@ -659,7 +844,11 @@ async def find_reask(line: dict, context: list[dict]) -> tuple[str, float] | Non
                and p >= limits["reask_current" if q.number == current else "reask"]]
     if not passing:
         return None
-    prob, key = max(passing)
+    passing.sort(reverse=True)
+    prob, key = passing[0]
+    runner = passing[1][0] if len(passing) > 1 else 0.0
+    if not _accept_distant(key, prob, prob - runner):
+        return None
     return key, prob
 
 
@@ -691,6 +880,17 @@ _AUX_WORD = {"is", "are", "was", "were", "do", "does", "did", "can", "could", "w
 _FILLER_WORD = {"so", "and", "but", "well", "okay", "ok", "yeah", "yes", "no", "um", "uh", "sure", "oh",
                 "hey", "now", "then", "just", "right", "meaning"}
 _TAG_WORD = {"right", "correct", "yeah", "yes", "no", "okay", "ok"}
+_STOP_WORD = {
+    "i", "you", "he", "she", "it", "we", "they", "me", "him", "her", "us", "them",
+    "my", "your", "his", "its", "our", "their", "mine", "yours", "ours", "theirs",
+    "myself", "yourself", "himself", "herself", "itself", "ourselves", "themselves",
+    "this", "that", "these", "those",
+    "a", "an", "the",
+    "of", "in", "on", "at", "to", "for", "from", "with", "by", "about", "as", "into",
+    "onto", "over", "after", "before", "between", "under", "without", "within", "through",
+    "during", "against", "among", "around", "across", "behind", "beyond", "up", "down",
+    "off", "out", "than", "see", "hear", "screen", "share",
+}
 _STRONG_PAIR = re.compile(
     r"\b(what|why|how|who|whom|whose|when|where|which)\s+"
     r"(?:is|are|was|were|do|does|did|would|will|can|could|should|has|have|had|about)\b",
@@ -873,18 +1073,20 @@ def revision(lines: list[dict]) -> str:
     return hashlib.sha1(turns_json(lines).encode()).hexdigest()[:16] if lines else ""
 
 
-def decide(items: list[Item], scores: dict, revisions: dict, evidence: list[dict]) -> bool:
+def decide(items: list[Item], scores: dict, revisions: dict, evidence: list[dict],
+           window_index: dict | None = None) -> bool:
     """Apply scores, and remember which lines each new automatic tick rested on, so a later correction
-    of any of them reopens it whatever has happened to the question's stretch since."""
-    before = {id(i): (i.status, i.high_passes) for i in items}
+    of any of them reopens it. decision_lines may be the union of the supporting windows."""
+    before = {id(i): (i.status, i.high_passes, len(getattr(i, "decision_support", []) or [])) for i in items}
     ids = [l["id"] for l in evidence]
-    changed = apply_scores(items, scores, revisions, limits, ids)
+    changed = apply_scores(items, scores, revisions, limits, ids, window_index or {})
     for item in items:
-        status, passes = before[id(item)]
-        if item.high_passes > passes:
+        status, passes, support_n = before[id(item)]
+        if item.high_passes > passes or len(item.decision_support) > support_n:
             item.pass_lines.append(ids)  # every counted pass keeps its own evidence
         if item.status == "answered" and status != "answered":
-            item.decision_lines = sorted({i for p in item.pass_lines + part_lines(item) for i in p} | set(ids))
+            union = [n for entry in item.decision_support for n in (entry.get("lines") or [])]
+            item.decision_lines = sorted(set(union) or {i for p in item.pass_lines + part_lines(item) for i in p} | set(ids))
     return changed
 
 
@@ -906,6 +1108,7 @@ async def fetch(rev: str, lines: list[dict], items: list[Item], with_fit: bool, 
     and the rest are retried later. Returns False when the cache was cleared while the request was out (its
     answers are dropped); the caller applies the cache."""
     want = missing(rev, items, with_fit)
+    cache.setdefault("attempts", {})[rev] = cache.get("attempts", {}).get(rev, 0) + 1
     if now is not None:
         cache.setdefault("tried", {})[rev] = now
     generation = scoring_generation
@@ -918,8 +1121,7 @@ async def fetch(rev: str, lines: list[dict], items: list[Item], with_fit: bool, 
 
 
 def stretch_start(item: Item) -> int | None:
-    if item.early_line is not None and item.asked_line is not None:
-        return min(item.early_line, item.asked_line)
+    """The first real ask. An early line is its own window and is not pulled into this start."""
     return item.asked_line
 
 
@@ -982,7 +1184,8 @@ async def reconsider_answers(max_items: int | None = 4) -> bool:
         item.review_after = correction if correction in valid_ids else later[-1]["id"]
         item.high_passes, item.best_score, item.answered_score = 0, 0.0, 0.0
         item.evidence_rev, item.scored_rev, item.counted_revs = "", "", []
-        item.decision_lines, item.pass_lines = [], []
+        item.pass_lines = []
+        clear_decision(item)
         if isinstance(item, Question):
             item.clear_parts()
         clear_scores()  # discard old positive evidence and invalidate in-flight scoring
@@ -1021,26 +1224,26 @@ async def score_pass(now: float | None = None) -> bool:
             changed |= apply_window(window, window_rev, [i for i in unasked if i.status == "open" and not i.manual])
     session.refresh_stretches()
     tried: dict = cache.setdefault("tried", {})
-    groups = {rev: g for rev, g in stretch_groups(open_items()).items() if missing(rev, g[1], False)}
+    groups = {rev: g for rev, g in window_groups(open_items()).items() if missing(rev, g[1], False)}
     # Evidence never sent goes first, then the longest since its last attempt; a retry waits WINDOW_EVERY.
-    # So a stretch whose requests keep failing cannot hold every slot and starve the questions after it.
+    # So a window whose requests keep failing cannot hold every slot and starve the questions after it.
     due = [g for g in groups.items() if now - tried.get(g[0], -1e9) >= WINDOW_EVERY]
     due.sort(key=lambda g: tried.get(g[0], -1e9))
-    for rev, (lines, items) in due[:STRETCH_GROUPS_PER_PASS]:
+    for rev, (lines, items, indexes) in due[:STRETCH_GROUPS_PER_PASS]:
         kept = await fetch(rev, lines, items, False, "stretch", now)
         if session.call_id != call:
             return False
         if kept:  # apply now, before the next wait can change this evidence again
             session.refresh_stretches()
-            now_items = [i for i in items if i.status == "open" and not i.manual
-                         and revision(evidence_lines(i.review_after, None, lead_in=False) if i.review_after is not None
-                                      else evidence_lines(stretch_start(i), i.stretch_end)) == rev]
-            changed |= apply_stretch(rev, lines, now_items)
+            now_items = [i for i in items if i.status == "open" and not i.manual and rev in window_revisions(i)]
+            changed |= apply_stretch(rev, lines, now_items, indexes)
+        for item in items:
+            note_window_check(item, rev, indexes.get(item.key))
     changed |= apply_cached()
-    # Keep the answers for the evidence in use now and for the most recent other evidence (a stretch can close
+    # Keep the answers for the evidence in use now and for the most recent other evidence (a window can close
     # back to evidence it had before); drop the rest so a long call does not grow the cache without end.
     window, window_rev, _ = current_window(open_items())
-    current = {window_rev, *stretch_groups(open_items())}
+    current = {window_rev, *window_groups(open_items())}
     for store_ in (cache.setdefault("answers", {}), tried, cache.setdefault("window_items", {})):
         older = [r for r in store_ if r not in current]
         for rev in older[:max(0, len(older) - KEEP_OLD_EVIDENCE)]:
@@ -1060,26 +1263,40 @@ def apply_window(window: list[dict], rev: str, items: list[Item]) -> bool:
     if not have or not items:
         return False
     scores = scores_from_names(items, have, True)
-    # Live ticks rest only on what Them said after a question was asked, so the latest talk never ticks a
-    # question that was not asked before it began (call-coach#19). It still informs the next pick; an answer
-    # given before the question is credited, and labelled, by the Stop pass.
-    before = (session.next_item()[0], [i.fit_score for i in items])
+    # Live ticks rest only on a question's own windows. The latest talk never ticks a question that was
+    # not asked before it began. A strong answer here is offered for a hand tick and does not tick.
+    before = (session.next_item()[0], [i.fit_score for i in items], [i.early_answer for i in items])
     for item in items:
         fit = scores.get(item.key, (None, None))[1]
         if fit is not None:
             item.fit_score = fit
-    return (session.next_item()[0], [i.fit_score for i in items]) != before
+        note_returned(item, scores)
+        if not session.eligible(item):
+            continue
+        answered = scores.get(item.key, (None, None))[0]
+        scope = scores.get(item.key + "/scope", (None, None))[0] if item.key + "/scope" in scores else None
+        part0 = None
+        if isinstance(item, Question) and item.parts_total:
+            part0 = scores.get(part_key(item.key, 0), (None, None))[0]
+        offer = part0 if part0 is not None else answered
+        scope_ok = scope is None or scope >= limits["scope"]
+        strong = limits["answered"] + limits["strong_margin"]
+        if offer is not None and offer >= strong and scope_ok and item.status == "open" and not item.manual:
+            item.early_answer = True
+    return (session.next_item()[0], [i.fit_score for i in items], [i.early_answer for i in items]) != before
 
 
-def apply_stretch(rev: str, lines: list[dict], items: list[Item]) -> bool:
-    """Apply the cached answers for this stretch evidence to the items whose stretch it is now."""
+def apply_stretch(rev: str, lines: list[dict], items: list[Item], window_index: dict | None = None) -> bool:
+    """Apply the cached answers for this window evidence to the items whose window it is now."""
     have = cache.get("answers", {}).get(rev)
     if not have or not items:
         return False
     for item in items:
         if not missing(rev, [item], False):
             item.scored_rev = rev  # every scoring question about it has a valid answer for this evidence
-    return decide(items, scores_from_names(items, have, False), {i.key: rev for i in items}, lines)
+            note_window_check(item, rev, (window_index or {}).get(item.key))
+    return decide(items, scores_from_names(items, have, False), {i.key: rev for i in items}, lines,
+                  window_index or {})
 
 
 def apply_cached() -> bool:
@@ -1094,8 +1311,8 @@ def apply_cached() -> bool:
     if window:
         changed |= apply_window(window, window_rev, [i for i in open_items() if i.key in scored_for])
     session.refresh_stretches()
-    for rev, (lines, items) in stretch_groups(open_items()).items():
-        changed |= apply_stretch(rev, lines, items)
+    for rev, (lines, items, indexes) in window_groups(open_items()).items():
+        changed |= apply_stretch(rev, lines, items, indexes)
     return changed
 
 
@@ -1105,17 +1322,199 @@ def current_window(open_: list[Item]) -> tuple[list[dict], str, list[Item]]:
     return window, revision(window), [i for i in open_ if session.eligible(i)]
 
 
-def stretch_groups(open_: list[Item]) -> dict[str, tuple[list[dict], list[Item]]]:
-    """Asked open items grouped by the evidence of their stretch: revision -> (lines, items)."""
-    groups: dict[str, tuple[list[dict], list[Item]]] = {}
+def window_evidence(item: Item, start: int, end: int | None) -> list[dict]:
+    """The usable lines of one window. review_after drops lines before that turn and the lead-in."""
+    if item.review_after is not None:
+        start = max(start, item.review_after)
+        if end is not None and start >= end:
+            return []
+        return evidence_lines(start, end, lead_in=False)
+    return evidence_lines(start, end)
+
+
+def window_spans(item: Item) -> list[tuple[int, int, int | None]]:
+    """(index, start, end) for each window that still has lines.
+    review_after drops everything before that turn. If that leaves nothing, one window starts there.
+    A caller that set asked_line without refreshing still has one window from that span."""
+    raw = [list(span) for span in (item.windows or [])]
+    if not raw and item.asked_line is not None:
+        raw = [[item.asked_line, item.stretch_end]]
+    out = []
+    for idx, (start, end) in enumerate(raw):
+        if item.review_after is not None:
+            if end is not None and end <= item.review_after:
+                continue
+            start = max(start, item.review_after)
+            if end is not None and start >= end:
+                continue
+        out.append((idx, start, end))
+    if not out and item.review_after is not None:
+        out.append((0, item.review_after, None))
+    return out
+
+
+def window_revisions(item: Item) -> set[str]:
+    found = set()
+    for _idx, start, end in window_spans(item):
+        lines = window_evidence(item, start, end)
+        if lines:
+            found.add(revision(lines))
+    return found
+
+
+def clear_decision(item: Item) -> None:
+    """Drop the tick's supporting record wherever its lines are dropped."""
+    item.decision_lines = []
+    item.decision_support = []
+    item.decision_window = None
+    item.decision_rev = None
+    item.decision_scope = None
+    item.decision_part0 = None
+    item.not_checked = False
+
+
+def scores_complete(item: Item, scores: dict) -> bool:
+    """Both the scope and the answered score (part 0 when there are several lines) came back."""
+    scope = scores.get(item.key + "/scope", (None, None))[0]
+    if scope is None:
+        return False
+    if isinstance(item, Question) and item.parts_total:
+        return scores.get(part_key(item.key, 0), (None, None))[0] is not None
+    return scores.get(item.key, (None, None))[0] is not None
+
+
+def settle_not_checked(open_: list[Item], final_complete: set[str]) -> None:
+    """At Stop, an open automatic question with no complete window or final result is not checked."""
+    checked = set(cache.get("checked", set())) | set(final_complete)
+    for item in open_:
+        if item.manual or by_hand(item) or item.status != "open":
+            continue
+        item.not_checked = item.key not in checked
+
+
+SUPPORT_FIELDS = ("window", "revision", "lines", "score", "scope", "part0")
+
+
+def off_topic_tally(items: list[Item] | None = None) -> dict[str, int]:
+    """Count automatic ticks whose supporting passes do not each stand on their own window.
+    Each support entry is checked against the window it names. decision_lines may be the union."""
+    counts = {"tick_low_score": 0, "tick_low_scope": 0, "tick_outside_window": 0,
+              "tick_window_over_60": 0, "tick_no_evidence": 0}
+    for item in items if items is not None else session.items():
+        if item.decided_by not in ("jev", "jev at stop"):
+            continue
+        support = item.decision_support or []
+        if not support or item.decision_window is None or item.decision_scope is None:
+            counts["tick_no_evidence"] += 1
+        several = isinstance(item, Question) and item.parts_total > 0
+        for entry in support:
+            if not isinstance(entry, dict) or any(name not in entry for name in SUPPORT_FIELDS):
+                counts["tick_no_evidence"] += 1
+                continue
+            lines = entry.get("lines")
+            if not isinstance(lines, list) or not lines or any(not isinstance(n, int) for n in lines):
+                counts["tick_no_evidence"] += 1
+            window = entry.get("window")
+            spans = item.windows or []
+            if not isinstance(window, int) or window < 0 or window >= len(spans):
+                counts["tick_no_evidence"] += 1
+                start = end = None
+            else:
+                start, end = spans[window]
+                length = (end - start) if isinstance(end, int) else sum(
+                    1 for turn in session.lines if turn["id"] >= start)
+                if length > 60:
+                    counts["tick_window_over_60"] += 1
+                evidence = window_evidence(item, start, end)
+                if entry.get("revision") != revision(evidence):
+                    counts["tick_no_evidence"] += 1
+                if lines and start is not None and any(
+                        not isinstance(n, int) or n < start or (end is not None and n >= end) for n in lines):
+                    counts["tick_outside_window"] += 1
+            score, scope, part0 = entry.get("score"), entry.get("scope"), entry.get("part0")
+            if several and part0 is None:
+                counts["tick_no_evidence"] += 1
+            elif several and not isinstance(part0, (int, float)):
+                counts["tick_low_score"] += 1
+            elif several and part0 < 0.45:
+                counts["tick_low_score"] += 1
+            elif not several and (not isinstance(score, (int, float)) or isinstance(score, bool) or score < 0.45):
+                counts["tick_low_score"] += 1
+            if not isinstance(scope, (int, float)) or isinstance(scope, bool) or scope < 0.5:
+                counts["tick_low_scope"] += 1
+    return counts
+
+
+def not_checked_sentence() -> str | None:
+    """The Stop status line. One question, two questions, or three or more with a serial comma."""
+    numbers = [q.number for q in session.questions if q.not_checked and q.status == "open" and not q.manual]
+    if not numbers:
+        return None
+    if len(numbers) == 1:
+        return f"Final check incomplete for question {numbers[0]}. Tick it by hand if it was answered."
+    if len(numbers) == 2:
+        return (f"Final check incomplete for questions {numbers[0]} and {numbers[1]}. "
+                "Tick them by hand if they were answered.")
+    listed = ", ".join(str(n) for n in numbers[:-1]) + f" and {numbers[-1]}"
+    return f"Final check incomplete for questions {listed}. Tick them by hand if they were answered."
+
+
+def announce_incomplete_checks() -> None:
+    sentence = not_checked_sentence()
+    if sentence:
+        session.say(sentence, "info")
+
+
+def window_result_complete(item: Item, rev: str) -> bool:
+    """A usable result has scope and, for several lines, part 0. One of the two is not enough."""
+    have = cache.get("answers", {}).get(rev, {})
+    slug = item.key.replace(".", "-")
+    if f"v{slug}" not in have:
+        return False
+    if isinstance(item, Question) and item.parts_total:
+        return f"a{slug}p0" in have
+    return f"a{slug}" in have
+
+
+def note_window_check(item: Item, rev: str, index: int | None) -> None:
+    """Three failed attempts on a closed window set not_checked. An open window never does.
+    A complete result, high or low, clears it."""
+    if item.manual or by_hand(item) or item.status != "open":
+        return
+    if window_result_complete(item, rev):
+        cache.setdefault("checked", set()).add(item.key)
+        item.not_checked = False
+        return
+    if item.key in cache.get("checked", set()):
+        item.not_checked = False
+        return
+    spans = item.windows or []
+    closed = isinstance(index, int) and 0 <= index < len(spans) and spans[index][1] is not None
+    if closed and cache.get("attempts", {}).get(rev, 0) >= 3:
+        item.not_checked = True
+
+
+def window_groups(open_: list[Item]) -> dict[str, tuple[list[dict], list[Item], dict]]:
+    """Asked open items grouped by each window's evidence: revision -> (lines, items, window index)."""
+    groups: dict[str, tuple[list[dict], list[Item], dict]] = {}
     for item in open_:
         if item.asked_line is None:
             continue
-        lines = (evidence_lines(item.review_after, None, lead_in=False) if item.review_after is not None
-                 else evidence_lines(stretch_start(item), item.stretch_end))
-        if lines:
-            groups.setdefault(revision(lines), (lines, []))[1].append(item)
+        for idx, start, end in window_spans(item):
+            lines = window_evidence(item, start, end)
+            if not lines:
+                continue
+            rev = revision(lines)
+            lines_stored, items, indexes = groups.setdefault(rev, (lines, [], {}))
+            if item not in items:
+                items.append(item)
+            indexes[item.key] = idx
     return groups
+
+
+def stretch_groups(open_: list[Item]) -> dict[str, tuple[list[dict], list[Item]]]:
+    """Compatibility view: revision -> (lines, items), without the window index."""
+    return {rev: (lines, items) for rev, (lines, items, _indexes) in window_groups(open_).items()}
 
 
 async def jev_loop() -> None:
@@ -1244,35 +1643,71 @@ async def final_scores(timeout: float | None = None) -> str | None:
     open_ = [i for i in session.items() if i.status == "open" and not i.manual]
     best: dict[str, tuple[float | None, None]] = {}
     source: dict[str, list[int]] = {}
-    inside: dict[str, tuple[float | None, None]] = {}  # best scores from each question's own stretch only
-    jobs: list[tuple[list[dict], list[Item], bool]] = []
+    inside: dict[str, tuple[float | None, None]] = {}  # best scores from each question's own windows only
+    support: dict[str, dict] = {}
+    final_complete: set[str] = set()
+    session.final_jobs = {item.key: {"jobs": 0, "failed": 0, "open": 1} for item in open_}
+    # part, items, own window, window index, window revision, window start, window end
+    jobs: list[tuple] = []
     for item in [i for i in open_ if i.asked_line is not None]:
-        jobs += [(part, [item], True) for part in chunks(evidence_lines(stretch_start(item), item.stretch_end))]
+        for idx, start, end in window_spans(item):
+            lines = window_evidence(item, start, end)
+            if not lines:
+                continue
+            rev = revision(lines)
+            for part in chunks(lines):
+                jobs.append((part, [item], True, idx, rev, start, end))
     whole_call = [i for i in open_ if i.asked_line is None or isinstance(i, Question)]
     for part in chunks(evidence_lines(0, None)):
-        jobs += [(part, [item], False) for item in whole_call]  # one item a request: scores stay independent
+        for item in whole_call:  # one item a request: scores stay independent
+            jobs.append((part, [item], False, None, None, None, None))
     unanswered = 0
     gate = asyncio.Semaphore(FINAL_CONCURRENCY)
 
-    async def run(part: list[dict], items: list[Item], own_stretch: bool) -> None:
+    async def run(part, items, own_window, idx, win_rev, start, end) -> None:
         nonlocal unanswered
         async with gate:
             scores = await jev.score(part, items, with_fit=False, purpose="final", any_ask=True,
                                      terms=session.terms)
         if any(v[0] is None for v in scores.values()):
             unanswered += 1  # a failed request (or part of one): what did come back still counts
+        for item in items:
+            report = session.final_jobs.setdefault(item.key, {"jobs": 0, "failed": 0, "open": 1})
+            report["jobs"] += 1
+            note_returned(item, scores)
+            if scores_complete(item, scores):
+                final_complete.add(item.key)
+            else:
+                report["failed"] += 1
         # Never combine a high answer from one chunk with scope validation from another.
         for item in items:
             scope = scores.get(item.key + "/scope")
             if scope is not None and (scope[0] is None or scope[0] < limits["scope"]):
                 return
+        ids = [l["id"] for l in part]
         for key, (answered, _) in scores.items():
             if answered is not None and (best.get(key, (None,))[0] or -1) < answered:
-                best[key], source[key] = (answered, None), [l["id"] for l in part]
-            if own_stretch and answered is not None and (inside.get(key, (None,))[0] or -1) < answered:
+                best[key], source[key] = (answered, None), ids
+            if own_window and answered is not None and (inside.get(key, (None,))[0] or -1) < answered:
                 inside[key] = (answered, None)
+        if not own_window:
+            return
+        for item in items:
+            scope = scores.get(item.key + "/scope", (None, None))[0]
+            kept = [n for n in ids if isinstance(n, int) and n >= start and (end is None or n < end)]
+            several = bool(scored_parts(item))
+            if several:
+                p0 = scores.get(part_key(item.key, 0), (None, None))[0]
+                if p0 is None or p0 <= (support.get(item.key) or {}).get("score", -1):
+                    continue
+                support[item.key] = support_record(idx, win_rev, kept, p0, scope, p0)
+            else:
+                answered = scores.get(item.key, (None, None))[0]
+                if answered is None or answered <= (support.get(item.key) or {}).get("score", -1):
+                    continue
+                support[item.key] = support_record(idx, win_rev, kept, answered, scope, None)
 
-    tasks_ = [asyncio.create_task(run(part, items, own)) for part, items, own in jobs]
+    tasks_ = [asyncio.create_task(run(*job)) for job in jobs]
     late: set = set()
     try:
         if tasks_:
@@ -1281,11 +1716,16 @@ async def final_scores(timeout: float | None = None) -> str | None:
         for t in tasks_:
             t.cancel()
         await asyncio.gather(*tasks_, return_exceptions=True)
-        apply_final_scores(open_, best, limits, source, inside)
+        apply_final_scores(open_, best, limits, source, inside, support)
+        settle_not_checked(open_, final_complete)
         for item in open_:
             if item.status == "answered":
-                ids = {i for part in part_lines(item) for i in part}
-                item.decision_lines = sorted(ids if scored_parts(item) else set(source.get(item.key, [])))
+                union = [n for entry in item.decision_support for n in (entry.get("lines") or [])]
+                if union:
+                    item.decision_lines = sorted(set(union))
+                else:
+                    ids = {i for part in part_lines(item) for i in part}
+                    item.decision_lines = sorted(ids if scored_parts(item) else set(source.get(item.key, [])))
             elif item.partial_at_stop:
                 item.decision_lines = source.get(any_key(item.key), [])
     problems = []
@@ -1576,6 +2016,9 @@ async def _stop() -> None:
             review_tasks.clear()
             session.partial = {}
             await save_call()
+            if session.state == "saved":
+                announce_incomplete_checks()
+                await session.bump()
 
 
 async def save_call() -> None:
@@ -1657,6 +2100,7 @@ async def checkpoint() -> None:
 def item_from_record(record: dict, cls):
     record = dict(record)
     record.pop("key", None)
+    record.pop("windows", None)  # always recomputed from asked events, never trusted from a file
     followups = record.pop("followups", [])
     known = {f for f in cls.__dataclass_fields__}
     item = cls(**{k: v for k, v in record.items() if k in known})
@@ -1771,8 +2215,12 @@ def set_state(key: str, state: str, actor: str, reason: str | None = None) -> It
     if state == "auto":
         item.status, item.manual, item.decided_by, item.decided_at, item.skip_reason = "open", False, None, None, None
         item.high_passes, item.evidence_rev, item.scored_rev, item.counted_revs = 0, "", "", []
-        item.pass_lines, item.decision_lines = [], []  # old evidence no longer supports anything
+        item.pass_lines = []  # old evidence no longer supports anything
+        clear_decision(item)
         item.partial_at_stop = False
+        item.early_answer = False
+        item.raw_best = None
+        item.scope_best = None
         if isinstance(item, Question):
             item.clear_parts()
         clear_scores()  # rescore on the next pass
@@ -2543,18 +2991,24 @@ def invalidate(line: dict) -> None:
         span = session.stretch(item)
         if not span:
             item.asked, item.asked_line, item.stretch_end = False, None, None
-        start = stretch_start(item)  # the evidence scoring uses now, including earlier talk
-        on_line = start is None or (start - 1 <= line["id"] and (item.stretch_end is None or line["id"] < item.stretch_end))
+        if item.asked_line is None:
+            on_line = True  # an unasked item has no window yet; any changed turn can be its evidence
+        else:
+            on_line = any(start - 1 <= line["id"] and (end is None or line["id"] < end)
+                          for start, end in (item.windows or []))
         # The evidence Jev actually used: the tick's lines and every counted pass still contributing.
         rested_on = line["id"] in item.decision_lines or any(line["id"] in p for p in item.pass_lines + part_lines(item))
         affected = rested_on or on_line
         if item.decided_by in JEV_DECIDERS and affected:
             item.status, item.decided_by, item.decided_at, item.decision_score = "open", None, None, None
-            item.decision_lines = []
+            clear_decision(item)
         if affected:
             item.high_passes, item.evidence_rev, item.scored_rev, item.pass_lines = 0, "", "", []
             item.counted_revs = []
             item.partial_at_stop = False
+            item.early_answer = False
+            if item.decided_by not in JEV_DECIDERS:
+                clear_decision(item)
             if isinstance(item, Question):
                 item.clear_parts()
     clear_scores()

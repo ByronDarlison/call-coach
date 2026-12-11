@@ -32,7 +32,7 @@ class ScopeTests(unittest.IsolatedAsyncioTestCase):
         try:
             scores = await client.score(lines, [q], with_fit=False, any_ask=final, only=only)
             if final:
-                apply_final_scores([q], scores, thresholds())
+                apply_final_scores([q], scores, thresholds(), inside=scores)
             else:
                 apply_scores([q], scores, {'1': 'new'}, thresholds())
             return q, seen, scores

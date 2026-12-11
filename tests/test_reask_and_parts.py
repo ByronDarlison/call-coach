@@ -119,7 +119,7 @@ class ReaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.loose, [])
         self.assertIs(s.next_item()[0], s.questions[0])  # list order is unchanged; question 2 is still to come
         app.mark_asked("2", line(5, "You", "What did the trade show teach you?"))
-        self.assertEqual(app.stretch_start(q2), 0)  # once asked, the earlier talk is part of its evidence
+        self.assertEqual(app.stretch_start(q2), 5)  # the real ask; the earlier line is its own window
         s.lines[0]["text"] = "So how are the kids?"  # a correction forgets the early evidence it gave
         app.invalidate(s.lines[0])
         self.assertIsNone(q2.early_line)
@@ -168,7 +168,7 @@ class PartTests(unittest.TestCase):
         apply_scores([self.q], scores, {"2": "a"}, LIMITS)
         self.assertEqual(self.q.status, "open")  # ...nor the same evidence again
         apply_scores([self.q], scores, {"2": "b"}, LIMITS)
-        self.assertFalse(self.q.answered)
+        self.assertTrue(self.q.answered)  # part 0 covered on two passes ticks; the other lines do not block it
         self.assertEqual(self.q.parts_answered, 2)
         apply_scores([self.q], {part_key("2", 2): (0.8, None)}, {"2": "c"}, LIMITS)
         self.assertTrue(self.q.answered)
@@ -177,14 +177,15 @@ class PartTests(unittest.TestCase):
         scores = {"2": (0.1, None), part_key("2", 0): (0.7, None), part_key("2", 1): (0.65, None)}
         apply_scores([self.q], scores, {"2": "a"}, LIMITS)
         self.assertEqual(self.q.parts_answered, 2)
-        self.assertFalse(self.q.answered)
+        self.assertTrue(self.q.answered)  # part 0 well over the bar ticks at once
 
     def test_at_stop_lines_from_anywhere_in_the_call_add_up(self):
         apply_final_scores([self.q], {"2": (0.12, None), part_key("2", 0): (0.5, None),
                                       part_key("2", 2): (0.58, None)}, LIMITS)
         self.assertTrue(self.q.partial)
         apply_final_scores([self.q], {part_key("2", 1): (0.55, None)}, LIMITS)
-        self.assertEqual(self.q.decided_by, "jev, answered elsewhere")  # none of it from its own stretch
+        self.assertEqual(self.q.status, "open")  # no own-window evidence: offered, not ticked
+        self.assertTrue(self.q.early_answer)
 
     def test_one_line_of_three_is_partly_answered(self):
         apply_final_scores([self.q], {"2": (0.12, None), part_key("2", 1): (0.6, None)}, LIMITS)
@@ -276,8 +277,8 @@ class PartEvidenceTests(unittest.IsolatedAsyncioTestCase):
         app.jev = Outside()
         await app.final_scores()
         q = s.questions[1]
-        self.assertEqual(q.decided_by, "jev, answered elsewhere")  # line 0 is before it was asked
-        self.assertIn(0, q.decision_lines)
+        self.assertEqual(q.decided_by, "jev at stop")  # part 0 in its own window carries the tick
+        self.assertNotIn(0, q.decision_lines)  # the line from before the ask is not supporting evidence
         s.lines[0]["text"] = "We have not started yet."
         app.invalidate(s.lines[0])
         self.assertEqual(q.status, "open")
@@ -365,9 +366,9 @@ class PartialUpdateTests(unittest.TestCase):
     def test_a_line_answered_without_a_tick_counts_as_a_change(self):
         q = parse_questions(LIST).questions[1]
         q.asked = True
-        self.assertTrue(apply_scores([q], {"2": (0.1, None), **parts(0.7, 0.1, 0.1)}, {"2": "a"}, LIMITS))
+        self.assertTrue(apply_scores([q], {"2": (0.1, None), **parts(0.1, 0.7, 0.1)}, {"2": "a"}, LIMITS))
         self.assertEqual((q.status, q.parts_answered), ("open", 1))
-        self.assertFalse(apply_scores([q], {"2": (0.1, None), **parts(0.7, 0.1, 0.1)}, {"2": "b"}, LIMITS))
+        self.assertFalse(apply_scores([q], {"2": (0.1, None), **parts(0.1, 0.7, 0.1)}, {"2": "b"}, LIMITS))
 
 
 def long_question(number: int = 1, lines: int = 50) -> str:

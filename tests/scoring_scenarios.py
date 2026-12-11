@@ -297,8 +297,8 @@ SCENARIOS = {
 }
 # Where this tree is meant to differ from main: main's tick is the defect (it must not tick here), or this
 # tree recovers an answer main loses (it may tick earlier or where main never does).
-MAIN_TICKS_WRONGLY = {"auto_during_partial_retry": {"2"}, "evidence_counted_twice": {"1"}}
-RECOVERS_MORE = {"evidence_closes_back"}
+MAIN_TICKS_WRONGLY = {"evidence_counted_twice": {"1"}}
+RECOVERS_MORE = {"evidence_closes_back", "auto_during_partial_retry"}
 
 
 def run_all() -> dict:

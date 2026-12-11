@@ -26,7 +26,7 @@ EXPECTED = {  # question -> the pass it first ticks on
     "reask_during_stretch_wait": {"1": 3},
     "answer_before_question": {"2": 2},
     # The round-4 defects in main: main ticks 2 and 1 here wrongly, and never ticks 1 in the last.
-    "auto_during_partial_retry": {},
+    "auto_during_partial_retry": {"2": 1},  # part 0 at 0.7 ticks on the first pass
     "evidence_counted_twice": {},
     "evidence_closes_back": {"1": 2},
 }

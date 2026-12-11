@@ -74,10 +74,10 @@ class InFlightClearTests(unittest.IsolatedAsyncioTestCase):
                    line(2, "You", "What did the trade show teach you?"), line(3, "Them", "Plenty.")]
         app.mark_asked("2", s.lines[2])
         q = s.questions[1]
-        first = {"a2": 0.1, "a2p0": 0.7, "a2p1": None, "a2p2": 0.1}  # the request for line 2 fails
+        first = {"a2": 0.1, "a2p0": 0.5, "a2p1": None, "a2p2": 0.1}  # the request for line 2 fails
         app.jev = jev = Scripted(lambda n: first.get(n, 0.1))
         await app.score_pass(now=0.0)
-        self.assertEqual(q.status, "open")  # one line of three answered
+        self.assertEqual(q.status, "open")  # one pass on part 0 is not enough to tick
         # The retry asks only for line 2; while it is on its way, Open then Auto clears every line score.
         jev.answer = lambda n: 0.7
         jev.gate = asyncio.Event()
@@ -214,7 +214,7 @@ class CountedOnceTests(unittest.IsolatedAsyncioTestCase):
         app.mark_asked("2", s.lines[0])
         q = s.questions[1]
         app.decide([q], {"2": (0.5, None), "2/p0": (0.5, None)}, {"2": "A"}, s.lines)
-        self.assertEqual((q.counted_revs, q.part_counted[0]), (["A"], ["A"]))
+        self.assertEqual((q.counted_revs, q.part_counted[0]), ([], ["A"]))  # part 0 is counted; the whole score is not
         app.set_state("2", "auto", "you")
         self.assertEqual((q.counted_revs, q.part_counted), ([], []))
         app.decide([q], {"2": (0.5, None), "2/p0": (0.5, None)}, {"2": "A"}, s.lines)

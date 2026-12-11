@@ -29,7 +29,8 @@ class ScopeBarTests(unittest.TestCase):
 
     def test_at_stop_the_same_bar_applies(self):
         item = asked()
-        apply_final_scores([item], {"f1": (0.6, None), "f1/scope": (0.65, None)}, LIMITS)
+        own = {"f1": (0.6, None), "f1/scope": (0.65, None)}
+        apply_final_scores([item], own, LIMITS, inside=own)
         self.assertTrue(item.answered)
         other = asked()
         apply_final_scores([other], {"f1": (0.9, None), "f1/scope": (0.2, None)}, LIMITS)
