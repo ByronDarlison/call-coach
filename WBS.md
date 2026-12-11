@@ -33,7 +33,7 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 - [x] Closing guard, including overrides and the queue. `tests/test_unscripted.py`.
 - [x] One invented transcript with the named shapes. `tests/fixtures_unscripted.py`.
 - [x] Existing order, re-ask, answer timing, scoring cache, planned length, and screen share suites still pass. `tests/test_core.py`, `tests/test_reask_and_parts.py`, `tests/test_answer_timing.py`, `tests/test_scoring_cache.py`, `tests/test_planned_length.py`, `tests/test_screen_share.py`.
-- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 345 tests, OK.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 350 tests, OK.
 
 ## Repair 1
 
@@ -42,6 +42,13 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 - [x] `GATE engaged` passes only when requests are above 0 and some question has a window. `GATE expect` fails when `GATE engaged` fails. `not_checked` counts as an offer only when a request was made. `test_engaged_fails_expect_when_no_request`.
 - [x] The outgoing host is the host frozen from loaded settings. The body keys are the keys `JevClient._ask` posts, checked on `client.post`. A changed host or a changed key set aborts. `test_guard_aborts_on_changed_host_and_body`.
 - [x] One `REQ` line per known purpose, from the client's usage counters, with spaces written as underscores. `test_req_lines_match_allowlist`.
+
+## Repair 2
+
+- [x] A support revision is one the window recorded at scoring time. The oracle does not recompute it from the final window. Each cause counts once per tick: `tick_no_support`, `tick_missing_field`, `tick_rev_mismatch`, `tick_empty_lines`. `test_growing_open_window_keeps_an_honest_tick`, `test_revision_mismatch_fails_off_topic`, `test_empty_support_lines_fail_off_topic`, `test_missing_support_field_fails_off_topic`, `test_tick_without_supporting_evidence_fails`.
+- [x] A generic turn's asked mark is counted as `generic_listed`, `generic_followup`, or `generic_offlist`. A listed match on a generic turn stays unmarked. A clear none records an off-list item. `test_generic_aside_never_matches_main_path`, `test_generic_clear_none_records_off_list_not_a_listed_question`, `test_generic_counts_split_listed_from_off_list`.
+- [x] An open window's `lens` is the span from its start through the last line. `test_open_window_lens_reaches_the_last_line`.
+- [x] `COUNT ticks_auto` and `COUNT ticks_checked` name the oracle's denominator. Same test.
 
 ## Gates this session can prove
 

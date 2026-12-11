@@ -118,6 +118,36 @@ class ReplayScriptTests(unittest.TestCase):
         self.assertEqual(clean_q, dirty_q)
         self.assertNotIn(SENTINEL, clean.stdout + dirty.stdout)
 
+    def test_open_window_lens_reaches_the_last_line(self):
+        payload = asked_state()
+        payload["lines"].extend([
+            {"id": 1, "speaker": "Them", "text": f"The owner is {SENTINEL}", "start": 2.0, "end": 3.0},
+            {"id": 2, "speaker": "Them", "text": f"Still talking {SENTINEL}", "start": 4.0, "end": 5.0},
+        ])
+        result = run(payload, env={"CALL_COACH_REPLAY_STUB": "match"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        question = next(line for line in result.stdout.splitlines() if line.startswith("Q n=1 "))
+        self.assertIn("lens=3", question)
+        self.assertIn("COUNT ticks_auto=", result.stdout)
+        self.assertIn("COUNT ticks_checked=", result.stdout)
+        self.assertNotIn(SENTINEL, result.stdout + result.stderr)
+
+    def test_generic_counts_split_listed_from_off_list(self):
+        payload = state()
+        payload["lines"] = [{"id": 0, "speaker": "You", "text": "Can you see my screen?",
+                             "start": 0.0, "end": 1.0}]
+        listed = run(payload, env={"CALL_COACH_REPLAY_STUB": "match"})
+        self.assertEqual(listed.returncode, 1, listed.stdout + listed.stderr)
+        self.assertIn("COUNT generic_listed=0", listed.stdout)
+        self.assertIn("COUNT generic_followup=0", listed.stdout)
+        self.assertIn("COUNT generic_offlist=0", listed.stdout)
+        off = run(payload, env={"CALL_COACH_REPLAY_STUB": "offlist"})
+        self.assertIn("COUNT generic_listed=0", off.stdout)
+        self.assertIn("COUNT generic_followup=0", off.stdout)
+        self.assertIn("COUNT generic_offlist=1", off.stdout)
+        self.assertNotIn("COUNT generic_matches=", listed.stdout + off.stdout)
+        self.assertNotIn(SENTINEL, listed.stdout + off.stdout)
+
     def test_settings_load_and_jev_off(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
             folder = Path(folder)

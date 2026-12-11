@@ -741,6 +741,21 @@ def support_record(window, revision: str, lines, score, scope, part0) -> dict:
             "score": score, "scope": scope, "part0": part0}
 
 
+def note_window_revision(item, window, revision: str) -> None:
+    """Remember a revision this window had when it was scored. Later lines must not rewrite that history."""
+    spans = getattr(item, "windows", None) or []
+    if not isinstance(window, int) or window < 0 or window >= len(spans) or not revision:
+        return
+    start = spans[window][0]
+    book = getattr(item, "window_revs", None)
+    if not isinstance(book, dict):
+        book = {}
+        item.window_revs = book
+    had = book.setdefault(start, [])
+    if revision not in had:
+        had.append(revision)
+
+
 def note_returned(item, scores: dict) -> None:
     """Remember the highest returned values before any scope gate. Neither one changes a tick."""
     values = []
@@ -836,11 +851,12 @@ def apply_scores(items: list, scores: dict, revisions: dict[str, str], limits: d
         scope = _scope_value(scores, item.key)
         window = indexes.get(item.key)
         part0 = scores.get(part_key(item.key, 0), (None, None))[0] if scored_parts(item) else None
+        rev = revisions.get(item.key, "")
+        note_window_revision(item, window, rev)
         if item.key + "/scope" in scores and (scope is None or scope < limits.get("scope", DEFAULTS["scope"])):
             _trace_item(item, window=window, length=len(ids), phase=phase, scope=scope,
                         answered=answered, part0=part0, branch="scope_gate")
             continue
-        rev = revisions.get(item.key, "")
         parts_done = apply_parts(item, scores, rev, limits, evidence, window=window, scope=scope)
         if answered is not None:  # else Jev gave no valid answer: keep the last good score, not a zero
             item.answered_score = answered

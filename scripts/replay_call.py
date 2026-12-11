@@ -231,6 +231,9 @@ class _Stub:
             from callcoach.jev import LineCheck
             return LineCheck(is_question=0.99, match="1", match_score=0.99, match_margin=0.9,
                              substantive=0.99, injection=0.0)
+        if self.mode == "offlist":
+            from callcoach.jev import LineCheck
+            return LineCheck(is_question=0.99, match=None, substantive=0.99, injection=0.0)
         return self.check
 
     async def check_answer_turn(self, *args, **kwargs):
@@ -305,9 +308,32 @@ def _clock(seconds: float) -> str:
     return f"{total // 60}:{total % 60:02d}"
 
 
+def _asked_bucket(app, key) -> str:
+    """A listed question number, a follow-up under one, or an off-list item. Only the first is forbidden on a generic turn."""
+    from callcoach.questions import Followup, Question
+    try:
+        item = app.session.find(str(key))
+    except RuntimeError:
+        return "offlist"
+    if isinstance(item, Question):
+        return "listed"
+    if isinstance(item, Followup) and item.parent_number is not None:
+        return "followup"
+    return "offlist"
+
+
+def _open_len(app, start) -> int:
+    """Lines from this start through the last line. An open window is not length 0."""
+    last = app.session.lines[-1]["id"] if app.session.lines else start - 1
+    if not isinstance(last, int) or last < start:
+        return 0
+    return last - start + 1
+
+
 def _question_line(app, question) -> str:
     spans = question.windows or []
-    lens = ",".join(str((end - start) if isinstance(end, int) else 0) for start, end in spans)
+    lens = ",".join(str((end - start) if isinstance(end, int) else _open_len(app, start))
+                    for start, end in spans)
     status = {"answered": "ticked", "open": "open", "skipped": "skipped"}.get(question.status, "other")
     by = question.decided_by or ""
     if by.startswith("jev"):
@@ -394,7 +420,7 @@ async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
             raise _JevOff()
         _guard(app.jev, _settings_host(app), _live_body_keys())
     jevmod.trace = lambda **kwargs: _trace(app, traced, **kwargs)
-    generic_hits = 0
+    generic = {"listed": 0, "followup": 0, "offlist": 0}
     closing_before = 0
     previous = None
     last_score = -1e9
@@ -409,7 +435,7 @@ async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
             before = session.next_item()
             await app.review_line(line)
             if line["speaker"] == "You" and app.generic_turn(line.get("text") or "") and line.get("asked"):
-                generic_hits += 1
+                generic[_asked_bucket(app, line.get("asked"))] += 1
             app.maybe_closing_nudge()
             if session.replay_clock - last_score >= app.JEV_EVERY:
                 await app.score_pass(now=session.replay_clock)
@@ -426,7 +452,7 @@ async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
         await app.final_scores(app.FINAL_SECONDS)
     finally:
         jevmod.trace = None
-    return {"generic_hits": generic_hits, "closing_before": closing_before, "settings_loaded": loaded}
+    return {"generic": generic, "closing_before": closing_before, "settings_loaded": loaded}
 
 
 def _parse(argv: list[str]) -> tuple[Path, int, list[int], int | None, int | None]:
@@ -493,7 +519,13 @@ def main(argv: list[str] | None = None) -> int:
         tally = app.off_topic_tally()
         for name, count in tally.items():
             emit(f"COUNT {name}={count}")
-        emit(f"COUNT generic_matches={stats.get('generic_hits', 0)}")
+        ticks_auto, ticks_checked = app.automatic_tick_counts()
+        emit(f"COUNT ticks_auto={ticks_auto}")
+        emit(f"COUNT ticks_checked={ticks_checked}")
+        generic = stats.get("generic") or {}
+        emit(f"COUNT generic_listed={generic.get('listed', 0)}")
+        emit(f"COUNT generic_followup={generic.get('followup', 0)}")
+        emit(f"COUNT generic_offlist={generic.get('offlist', 0)}")
         emit(f"COUNT closing_before_nudge={stats.get('closing_before', 0)}")
         emit(f"COUNT state_unchanged={1 if hashlib.sha256(path.read_bytes()).hexdigest() == before_hash and path.stat().st_mtime == before_mtime else 0}")
         emit(f"COUNT config_unchanged={_config_unchanged(started)}")

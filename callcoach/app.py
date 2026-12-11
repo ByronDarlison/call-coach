@@ -43,8 +43,8 @@ from . import closeout, focus, security, store
 from .audio import Pipeline, Segment
 from .review import DATE, answer_review, date_reviews, date_value, plan_review, plan_review_dates
 from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
-                  score_names, scored_parts, scores_from_names, support_record, note_returned, thresholds,
-                  turns_json, by_hand, JEV_DECIDERS)
+                  score_names, scored_parts, scores_from_names, support_record, note_returned,
+                  note_window_revision, thresholds, turns_json, by_hand, JEV_DECIDERS)
 from .doctor import model_path
 from .questions import (MAX_FILE_BYTES, Followup, Item, Question, parse_questions, render_results,
                         render_transcript)
@@ -1393,56 +1393,92 @@ def settle_not_checked(open_: list[Item], final_complete: set[str]) -> None:
 
 
 SUPPORT_FIELDS = ("window", "revision", "lines", "score", "scope", "part0")
+OFF_TOPIC_COUNTS = ("tick_low_score", "tick_low_scope", "tick_outside_window", "tick_window_over_60",
+                    "tick_no_support", "tick_missing_field", "tick_rev_mismatch", "tick_empty_lines")
+
+
+def _window_had_revision(item, window, revision) -> bool:
+    """True when this revision was recorded for this window at a scoring event. The final window is not used."""
+    spans = getattr(item, "windows", None) or []
+    if not isinstance(window, int) or window < 0 or window >= len(spans) or not isinstance(revision, str) or not revision:
+        return False
+    had = (getattr(item, "window_revs", None) or {}).get(spans[window][0]) or []
+    return revision in had
 
 
 def off_topic_tally(items: list[Item] | None = None) -> dict[str, int]:
     """Count automatic ticks whose supporting passes do not each stand on their own window.
-    Each support entry is checked against the window it names. decision_lines may be the union."""
-    counts = {"tick_low_score": 0, "tick_low_scope": 0, "tick_outside_window": 0,
-              "tick_window_over_60": 0, "tick_no_evidence": 0}
+    Each cause is counted once per tick, not once per entry. A revision is valid when the window
+    recorded it at scoring time. decision_lines may be the union."""
+    counts = {name: 0 for name in OFF_TOPIC_COUNTS}
     for item in items if items is not None else session.items():
         if item.decided_by not in ("jev", "jev at stop"):
             continue
         support = item.decision_support or []
-        if not support or item.decision_window is None or item.decision_scope is None:
-            counts["tick_no_evidence"] += 1
+        if not support:
+            counts["tick_no_support"] += 1
+            continue
         several = isinstance(item, Question) and item.parts_total > 0
+        missing = empty = rev_bad = outside = over = low_score = low_scope = False
         for entry in support:
             if not isinstance(entry, dict) or any(name not in entry for name in SUPPORT_FIELDS):
-                counts["tick_no_evidence"] += 1
+                missing = True
                 continue
             lines = entry.get("lines")
             if not isinstance(lines, list) or not lines or any(not isinstance(n, int) for n in lines):
-                counts["tick_no_evidence"] += 1
+                empty = True
             window = entry.get("window")
             spans = item.windows or []
             if not isinstance(window, int) or window < 0 or window >= len(spans):
-                counts["tick_no_evidence"] += 1
+                missing = True
                 start = end = None
             else:
                 start, end = spans[window]
                 length = (end - start) if isinstance(end, int) else sum(
                     1 for turn in session.lines if turn["id"] >= start)
                 if length > 60:
-                    counts["tick_window_over_60"] += 1
-                evidence = window_evidence(item, start, end)
-                if entry.get("revision") != revision(evidence):
-                    counts["tick_no_evidence"] += 1
+                    over = True
+                if not _window_had_revision(item, window, entry.get("revision")):
+                    rev_bad = True
                 if lines and start is not None and any(
                         not isinstance(n, int) or n < start or (end is not None and n >= end) for n in lines):
-                    counts["tick_outside_window"] += 1
+                    outside = True
             score, scope, part0 = entry.get("score"), entry.get("scope"), entry.get("part0")
             if several and part0 is None:
-                counts["tick_no_evidence"] += 1
-            elif several and not isinstance(part0, (int, float)):
-                counts["tick_low_score"] += 1
-            elif several and part0 < 0.45:
-                counts["tick_low_score"] += 1
+                missing = True
+            elif several and (not isinstance(part0, (int, float)) or isinstance(part0, bool) or part0 < 0.45):
+                low_score = True
             elif not several and (not isinstance(score, (int, float)) or isinstance(score, bool) or score < 0.45):
-                counts["tick_low_score"] += 1
+                low_score = True
             if not isinstance(scope, (int, float)) or isinstance(scope, bool) or scope < 0.5:
-                counts["tick_low_scope"] += 1
+                low_scope = True
+        if missing:
+            counts["tick_missing_field"] += 1
+        if empty:
+            counts["tick_empty_lines"] += 1
+        if rev_bad:
+            counts["tick_rev_mismatch"] += 1
+        if outside:
+            counts["tick_outside_window"] += 1
+        if over:
+            counts["tick_window_over_60"] += 1
+        if low_score:
+            counts["tick_low_score"] += 1
+        if low_scope:
+            counts["tick_low_scope"] += 1
     return counts
+
+
+def automatic_tick_counts(items: list[Item] | None = None) -> tuple[int, int]:
+    """Automatic ticks, and how many of them carried a support record the oracle could check."""
+    auto = checked = 0
+    for item in items if items is not None else session.items():
+        if item.decided_by not in ("jev", "jev at stop"):
+            continue
+        auto += 1
+        if item.decision_support:
+            checked += 1
+    return auto, checked
 
 
 def not_checked_sentence() -> str | None:
@@ -1655,6 +1691,7 @@ async def final_scores(timeout: float | None = None) -> str | None:
             if not lines:
                 continue
             rev = revision(lines)
+            note_window_revision(item, idx, rev)
             for part in chunks(lines):
                 jobs.append((part, [item], True, idx, rev, start, end))
     whole_call = [i for i in open_ if i.asked_line is None or isinstance(i, Question)]

@@ -14,7 +14,10 @@ from .test_scoring_cache import Scripted
 def _support(item, window, lines, score, scope, part0, revision=None):
     start, end = item.windows[window]
     evidence = app.window_evidence(item, start, end)
-    rev = app.revision(evidence) if revision is None else revision
+    honest = app.revision(evidence)
+    from callcoach.jev import note_window_revision
+    note_window_revision(item, window, honest)
+    rev = honest if revision is None else revision
     return {"window": window, "revision": rev, "lines": list(lines), "score": score,
             "scope": scope, "part0": part0}
 
@@ -104,6 +107,16 @@ class MatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.loose, [])
         self.assertEqual(s.next_item()[0].number, before)
         self.assertNotIn("asked", s.lines[0])
+
+    async def test_generic_clear_none_records_off_list_not_a_listed_question(self):
+        s = session()
+        s.lines = [turn(0, "You", "Can you see my screen?")]
+        app.jev = FakeJev(interviewer=LineCheck(is_question=0.99, match=None, substantive=0.99, injection=0.0))
+        await app.review_line(s.lines[0])
+        self.assertFalse(any(q.asked for q in s.questions))
+        self.assertEqual(len(s.loose), 1)
+        self.assertEqual(s.lines[0].get("asked"), s.loose[0].key)
+        self.assertIsNone(s.loose[0].parent_number)
 
     async def test_generic_aside_no_retry_no_reask_call(self):
         s = session()
@@ -400,7 +413,9 @@ class OracleTests(unittest.TestCase):
         entry = _support(q, 0, [12], 0.80, 0.90, 0.80, revision="a" * 16)
         _tick(q, [entry])
         tally = app.off_topic_tally([q])
-        self.assertGreaterEqual(tally["tick_no_evidence"], 1)
+        self.assertGreaterEqual(tally["tick_rev_mismatch"], 1)
+        self.assertEqual(tally["tick_no_support"], 0)
+        self.assertFalse(all(v == 0 for v in tally.values()))
 
     def test_empty_support_lines_fail_off_topic(self):
         q = self._item()
@@ -408,7 +423,8 @@ class OracleTests(unittest.TestCase):
         _tick(q, [entry])
         q.decision_lines = []
         tally = app.off_topic_tally([q])
-        self.assertGreaterEqual(tally["tick_no_evidence"], 1)
+        self.assertGreaterEqual(tally["tick_empty_lines"], 1)
+        self.assertEqual(tally["tick_rev_mismatch"], 0)
 
     def test_two_window_union_is_valid(self):
         q = self._item()
@@ -432,7 +448,36 @@ class OracleTests(unittest.TestCase):
         q.decision_window = None
         q.decision_scope = None
         tally = app.off_topic_tally([q])
-        self.assertGreaterEqual(tally["tick_no_evidence"], 1)
+        self.assertGreaterEqual(tally["tick_no_support"], 1)
+        self.assertEqual(tally["tick_rev_mismatch"], 0)
+
+    def test_missing_support_field_fails_off_topic(self):
+        q = self._item()
+        entry = _support(q, 0, [12], 0.80, 0.90, None)
+        entry.pop("scope")
+        _tick(q, [entry])
+        tally = app.off_topic_tally([q])
+        self.assertGreaterEqual(tally["tick_missing_field"], 1)
+        self.assertFalse(all(v == 0 for v in tally.values()))
+
+    def test_growing_open_window_keeps_an_honest_tick(self):
+        s = fill(session(), 20)
+        q = s.questions[0]
+        app.mark_asked("1", s.lines[8])
+        start, end = q.windows[0]
+        self.assertIsNone(end)
+        ids = [t["id"] for t in s.lines if t["id"] >= start]
+        rev = app.revision(app.window_evidence(q, start, None))
+        apply_scores([q], {"1": (0.8, None), "1/scope": (0.9, None)}, {"1": rev}, app.limits,
+                     ids, {"1": 0})
+        self.assertEqual(q.decided_by, "jev")
+        for n in range(21, 35):
+            s.lines.append(turn(n, "Them", f"Turn {n} about the plan for the year."))
+        self.assertNotEqual(app.revision(app.window_evidence(q, start, None)), rev)
+        tally = app.off_topic_tally([q])
+        self.assertTrue(all(v == 0 for v in tally.values()))
+        auto, checked = app.automatic_tick_counts([q])
+        self.assertEqual((auto, checked), (1, 1))
 
 
 class TraceTests(unittest.TestCase):
