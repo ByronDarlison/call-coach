@@ -35,8 +35,50 @@ def state(dirty=False):
                 "asked": dirty, "asked_line": 0 if dirty else None}
     body = {"questions": [question], "names": [SENTINEL], "loose": [
         {"key_": "f1", "text": SENTINEL, "source": "live", "status": "open"}] if dirty else [],
-            "lines": [{"id": 0, "speaker": "You", "text": f"Hello there {SENTINEL}", "start": 0.0, "end": 1.0}]}
+            "lines": [{"id": 0, "speaker": "You", "text": f"Hello there {SENTINEL}", "start": 0.0, "end": 1.0}],
+            "started": "2099-01-01T00:00:00"}
     return body
+
+
+def recorded_call(model="m", started="2020-01-01T00:00:00", lines=None):
+    """A saved call from Session.record(). The model lives in usage. The host is not stored."""
+    from datetime import datetime
+    from callcoach.app import Session
+    from callcoach.questions import Question
+    import callcoach.app as appmod
+    appmod.jev = None
+    session = Session()
+    session.call_id = "invented"
+    session.title = "Invented"
+    session.questions_path = Path("invented.md")
+    session.state = "saved"
+    session.started = datetime.fromisoformat(started) if isinstance(started, str) else None
+    session.questions = [Question(number=1, text="Who owns the weekly plan?", section="Opening")]
+    session.lines = list(lines or [])
+    session.usage = {
+        "attempts": 0, "requests": 0, "failed": 0, "missing_usage": 0,
+        "input_tokens": 0, "output_tokens": 0, "by_purpose": {},
+        "estimated_cost_usd": 0.0, "cost_complete": True,
+        "price_per_million_input": 0.0, "model": model, "scoring": "2026-12-11.1",
+    }
+    return session.record()
+
+
+def replay_record(payload, mtime=None, model="m"):
+    import os
+    with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
+        folder = Path(folder)
+        state_path = folder / "state.json"
+        state_path.write_text(json.dumps(payload), encoding="utf-8")
+        cfg = folder / "config.json"
+        cfg.write_text(json.dumps({"jev": {"url": "https://broker.example/v1/systemone", "model": model}}) + "\n",
+                       encoding="utf-8")
+        if mtime is not None:
+            os.utime(cfg, (mtime, mtime))
+        env = os_env(None)
+        env["CALL_COACH_CONFIG"] = str(cfg)
+        return subprocess.run([sys.executable, str(SCRIPT), str(state_path), "--planned-minutes", "30"],
+                              cwd=ROOT, capture_output=True, text=True, env=env)
 
 
 def run(payload, extra=None, env=None):
@@ -320,6 +362,8 @@ class ReplayScriptTests(unittest.TestCase):
         module._settings_before = None
         module._settings_dirty = False
         module._provenance_recorded = 0
+        module._provenance_established = 0
+        module._provenance_said = False
         module._recorded_host = None
         module._recorded_model = None
         module._remember_settings()
@@ -438,6 +482,7 @@ class ReplayScriptTests(unittest.TestCase):
     def test_unrecorded_provenance_prints_zero(self):
         result = run(state())
         self.assertIn("COUNT provenance_recorded=0", result.stdout)
+        self.assertIn("COUNT provenance_established=1", result.stdout)
         self.assertNotIn("RESULT ABORT", result.stdout)
 
     def test_recorded_provenance_mismatch_aborts_before_a_post(self):
@@ -458,6 +503,116 @@ class ReplayScriptTests(unittest.TestCase):
                     os.environ.pop(name, None)
                 else:
                     os.environ[name] = value
+
+    def _assert_no_requests(self, result):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("RESULT ABORT", result.stdout)
+        self.assertNotIn("RESULT PASS", result.stdout)
+        self.assertNotIn("USAGE ", result.stdout)
+        self.assertFalse(any(line.startswith("REQ ") for line in result.stdout.splitlines()))
+
+    def test_recorded_model_mismatch_sends_nothing(self):
+        import os
+        module = load()
+        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        try:
+            with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
+                cfg, posted, stand = self._posting_client(module, folder)
+                os.utime(cfg, (1_000_000_000, 1_000_000_000))
+                body = recorded_call(model="other", started="2020-01-01T00:00:00")
+                self.assertNotIn("sends_text_to", body)
+                self.assertEqual(body["usage"]["model"], "other")
+                module._read_provenance(body)
+                module._establish_provenance(body)
+                self.assertEqual(module._provenance_established, 1)
+                with self.assertRaises(module.ReplayAbort):
+                    asyncio.run(stand._ask("answers", "s", {}))
+                self.assertEqual(posted, [])
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        result = replay_record(recorded_call(model="other", started="2020-01-01T00:00:00"), mtime=1_000_000_000)
+        self._assert_no_requests(result)
+
+    def test_settings_modified_after_call_start_sends_nothing(self):
+        import os
+        module = load()
+        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        try:
+            with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
+                _cfg, posted, _stand = self._posting_client(module, folder)
+                body = recorded_call(model="m", started="2000-01-01T00:00:00")
+                module._read_provenance(body)
+                with self.assertRaises(module.ReplayAbort):
+                    module._establish_provenance(body)
+                self.assertEqual(posted, [])
+                self.assertEqual(module._provenance_established, 0)
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        result = replay_record(recorded_call(model="m", started="2000-01-01T00:00:00"))
+        self.assertIn("COUNT provenance_established=0", result.stdout)
+        self._assert_no_requests(result)
+
+    def test_unreadable_start_time_sends_nothing(self):
+        import os
+        module = load()
+        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        try:
+            with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
+                _cfg, posted, _stand = self._posting_client(module, folder)
+                body = recorded_call(model="m", started=None)
+                self.assertIsNone(body["started"])
+                module._read_provenance(body)
+                with self.assertRaises(module.ReplayAbort):
+                    module._establish_provenance(body)
+                self.assertEqual(posted, [])
+                self.assertEqual(module._provenance_established, 0)
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        result = replay_record(recorded_call(model="m", started=None), mtime=1_000_000_000)
+        self.assertIn("COUNT provenance_established=0", result.stdout)
+        self._assert_no_requests(result)
+
+    def test_matching_model_and_older_settings_proceed(self):
+        import os
+        module = load()
+        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        try:
+            with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
+                cfg, posted, stand = self._posting_client(module, folder)
+                os.utime(cfg, (1_000_000_000, 1_000_000_000))
+                body = recorded_call(model="m", started="2020-01-01T00:00:00")
+                self.assertEqual(body["usage"]["model"], "m")
+                self.assertNotIn("sends_text_to", body)
+                module._read_provenance(body)
+                module._establish_provenance(body)
+                module._note_provenance()
+                asyncio.run(stand._ask("answers", "s", {}))
+                self.assertEqual(len(posted), 1)
+                self.assertEqual(module._provenance_established, 1)
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        lines = [{"id": 0, "speaker": "You", "text": "Who owns the weekly plan?", "start": 0.0, "end": 1.0}]
+        result = replay_record(recorded_call(model="m", started="2020-01-01T00:00:00", lines=lines),
+                               mtime=1_000_000_000)
+        self.assertIn("COUNT provenance_established=1", result.stdout)
+        self.assertNotIn("RESULT ABORT", result.stdout)
+        self.assertNotIn("requests=0", result.stdout)
 
     def test_settings_must_be_hashed_before_a_request(self):
         module = load()

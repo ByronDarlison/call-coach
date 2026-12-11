@@ -1140,6 +1140,113 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(q.status, "open")
         self.assertNotEqual(q.decided_by, "jev")
 
+    def _closed_ask(self, key, line_id, closer_key, closer_id):
+        app.mark_asked(key, app.session.lines[line_id])
+        app.mark_asked(closer_key, app.session.lines[closer_id])
+
+    def _outside_sources(self, q, line_ids):
+        for line_id in line_ids:
+            event_id = app.hear_reply(q, "live", [line_id], 0.50, 0.90, None)
+            self.assertIsNotNone(event_id)
+        self.assertTrue(app.offer_once_heard([q]))
+        self.assertTrue(q.early_answer)
+        self.assertEqual(q.status, "open")
+
+    def test_offer_sources_default_without_being_stored(self):
+        from callcoach.questions import Followup
+        loaded = app.item_from_record({"text": "Who owns the weekly plan?", "number": 1}, Question)
+        follow = app.item_from_record({"text": "What did you mean by that?", "key_": "1.1"}, Followup)
+        fresh = Question(text="Where should the next workshop be held?", number=4)
+        for item in (loaded, follow, fresh):
+            self.assertFalse(item.late_answer)
+            self.assertEqual(item.reopens, 0)
+            self.assertNotIn("late_answer", item.record())
+            self.assertNotIn("reopens", item.record())
+
+    def test_closed_window_keeps_the_offer_when_one_source_remains(self):
+        s = fill(session(), 20)
+        q = s.questions[0]
+        self._closed_ask("1", 0, "4", 5)
+        self.assertEqual(q.windows, [[0, 5]])
+        self._outside_sources(q, (12, 14))
+        del q.late_answer
+        s.lines[12]["text"] = "The line was rewritten."
+        app.invalidate(s.lines[12])
+        self.assertTrue(q.early_answer)
+        self.assertTrue(app._once_heard(q))
+        self.assertEqual(q.status, "open")
+        self.assertNotEqual(q.decided_by, "jev")
+
+    def test_closed_window_clears_the_offer_when_both_sources_are_rewritten(self):
+        s = fill(session(), 20)
+        q = s.questions[0]
+        self._closed_ask("1", 0, "4", 5)
+        self.assertEqual(q.windows, [[0, 5]])
+        self._outside_sources(q, (12, 14))
+        del q.late_answer
+        s.lines[12]["text"] = "The first line was rewritten."
+        s.lines[14]["text"] = "The second line was rewritten."
+        app.invalidate(s.lines[12])
+        self.assertFalse(q.early_answer)
+        self.assertFalse(app._once_heard(q))
+        self.assertEqual(q.status, "open")
+        self.assertNotEqual(q.decided_by, "jev")
+
+    def test_every_offered_question_is_refreshed(self):
+        s = fill(session(), 20)
+        first, later = s.questions[0], s.questions[6]
+        self._closed_ask("1", 0, "4", 5)
+        self._closed_ask("7", 8, "8", 10)
+        self.assertEqual(first.windows, [[0, 5]])
+        self.assertEqual(later.windows, [[8, 10]])
+        self._outside_sources(first, (12,))
+        self._outside_sources(later, (16,))
+        del first.late_answer
+        s.lines[12]["text"] = "The first line was rewritten."
+        s.lines[16]["text"] = "The later line was rewritten."
+        app.invalidate(s.lines[12])
+        self.assertFalse(first.early_answer)
+        self.assertFalse(app._once_heard(first))
+        self.assertFalse(later.early_answer)
+        self.assertFalse(app._once_heard(later))
+        self.assertEqual(first.status, "open")
+        self.assertEqual(later.status, "open")
+
+    def test_a_question_without_late_answer_does_not_raise(self):
+        s = fill(session(), 20)
+        q = s.questions[0]
+        self._closed_ask("1", 0, "4", 5)
+        self._outside_sources(q, (12,))
+        del q.late_answer
+        s.lines[12]["text"] = "The line was rewritten."
+        app.invalidate(s.lines[12])
+        self.assertFalse(q.early_answer)
+        self.assertFalse(hasattr(q, "late_answer") and q.late_answer)
+
+    def test_one_offer_that_raises_does_not_skip_the_others(self):
+        s = fill(session(), 20)
+        first, later = s.questions[0], s.questions[6]
+        self._closed_ask("1", 0, "4", 5)
+        self._closed_ask("7", 8, "8", 10)
+        self._outside_sources(first, (12,))
+        self._outside_sources(later, (16,))
+        s.lines[16]["text"] = "The later line was rewritten."
+        real = app._once_heard
+
+        def boom(item, dead_id=None):
+            if item.key == first.key:
+                raise AttributeError("late_answer")
+            return real(item, dead_id)
+
+        app._once_heard = boom
+        try:
+            app.invalidate(s.lines[16])
+        finally:
+            app._once_heard = real
+        self.assertFalse(later.early_answer)
+        self.assertFalse(app._once_heard(later))
+        self.assertEqual(later.status, "open")
+
 
 if __name__ == "__main__":
     unittest.main()

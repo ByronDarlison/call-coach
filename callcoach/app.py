@@ -1753,19 +1753,23 @@ def _late_still_valid(item: Item, dead_id: int | None = None) -> bool:
 
 
 def _refresh_early_offers(offered: list[Item], dead_id: int | None) -> None:
-    """Clear an offer whose once-heard, late-answer or scope-blocked source is no longer valid."""
+    """Clear an offer whose once-heard, late-answer or scope-blocked source is no longer valid.
+    One question that raises does not stop the questions after it."""
     for item in offered:
-        if not isinstance(item, Question) or not item.asked or item.status != "open":
-            continue
-        remains = (_once_heard(item, dead_id) or _late_still_valid(item, dead_id)
-                   or scope_blocked_ready(item, limits))
-        if remains:
-            item.early_answer = True
-            if item.late_answer and not _late_still_valid(item, dead_id):
+        try:
+            if not isinstance(item, Question) or not item.asked or item.status != "open":
+                continue
+            remains = (_once_heard(item, dead_id) or _late_still_valid(item, dead_id)
+                       or scope_blocked_ready(item, limits))
+            if remains:
+                item.early_answer = True
+                if getattr(item, "late_answer", False) and not _late_still_valid(item, dead_id):
+                    item.late_answer = False
+            else:
+                item.early_answer = False
                 item.late_answer = False
-        else:
-            item.early_answer = False
-            item.late_answer = False
+        except Exception:
+            continue
 
 
 def offer_once_heard(items: list[Item] | None = None) -> bool:

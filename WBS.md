@@ -33,7 +33,7 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 - [x] Closing guard, including overrides and the queue. `tests/test_unscripted.py`.
 - [x] One invented transcript with the named shapes. `tests/fixtures_unscripted.py`.
 - [x] Existing order, re-ask, answer timing, scoring cache, planned length, and screen share suites still pass. `tests/test_core.py`, `tests/test_reask_and_parts.py`, `tests/test_answer_timing.py`, `tests/test_scoring_cache.py`, `tests/test_planned_length.py`, `tests/test_screen_share.py`.
-- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 399 tests, OK.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 409 tests, OK.
 
 ## Repair 1
 
@@ -85,6 +85,12 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 - [x] The settings hash is taken before the client and checked before every post. A difference aborts with no further post, and a restore does not clear it. A saved call that records host and model must still name them. `tests/test_replay_script.py`.
 - [x] `invalidate` clears an offer when the rewritten line was its last valid source, and keeps it when another source remains. `OnceHeardTests`.
 - [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 399 tests, OK.
+
+## Repair 9
+
+- [x] A question or follow-up starts with `late_answer` false, including one loaded from an old save. The offer refresh reads it with a default, and one question that raises does not stop the questions after it. Closed AskEvent windows, not a hand-assigned span, keep the offer when one qualifying source remains and clear it when every source was rewritten. `tests/test_unscripted.py` `OnceHeardTests`.
+- [x] A saved model and a saved host are checked on their own, before a request. The settings file must have been modified before the start time stored inside the call. Otherwise the run prints `COUNT provenance_established=0` and `RESULT ABORT` with no request. The per-post settings hash stays. `tests/test_replay_script.py`.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 409 tests, OK.
 
 ## Gates this session can prove
 

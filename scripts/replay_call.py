@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import warnings
+from datetime import datetime
 from pathlib import Path
 
 ATTEMPT_CEILING = 4000
@@ -76,6 +77,8 @@ _attempts = 0
 _settings_before = None
 _settings_dirty = False
 _provenance_recorded = 0
+_provenance_established = 0
+_provenance_said = False
 _recorded_host = None
 _recorded_model = None
 
@@ -143,20 +146,63 @@ def _require_settings() -> None:
         raise ReplayAbort()
 
 
+def _recorded_text(value) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
 def _read_provenance(state: dict) -> None:
-    """Host and model recorded on the saved call, when the state file has both."""
+    """Remember each route field the saved call recorded. A missing field is not compared."""
     global _recorded_host, _recorded_model, _provenance_recorded
     usage = state.get("usage") if isinstance(state, dict) and isinstance(state.get("usage"), dict) else {}
     host = state.get("sends_text_to") if isinstance(state, dict) else None
     model = usage.get("model") if isinstance(usage, dict) else None
-    if isinstance(host, str) and host.strip() and isinstance(model, str) and model.strip():
-        _recorded_host = host.strip()
-        _recorded_model = model.strip()
-        _provenance_recorded = 1
-    else:
-        _recorded_host = None
-        _recorded_model = None
-        _provenance_recorded = 0
+    _recorded_host = _recorded_text(host)
+    _recorded_model = _recorded_text(model)
+    _provenance_recorded = 1 if _recorded_host is not None or _recorded_model is not None else 0
+
+
+def _call_started(state: dict) -> datetime | None:
+    """The start time stored inside the saved call. The state file's own modification time is not used."""
+    if not isinstance(state, dict):
+        return None
+    raw = state.get("started")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return datetime.fromisoformat(raw.strip())
+    except ValueError:
+        return None
+
+
+def _settings_older_than_call(state: dict) -> bool:
+    """True when the settings file was last modified strictly before the call's recorded start."""
+    started = _call_started(state)
+    path = _settings_path()
+    if started is None or path is None or not path.is_file():
+        return False
+    try:
+        return path.stat().st_mtime < started.timestamp()
+    except (OSError, OverflowError, ValueError):
+        return False
+
+
+def _emit_provenance_count() -> None:
+    global _provenance_said
+    if _provenance_said:
+        return
+    _provenance_said = True
+    emit(f"COUNT provenance_established={1 if _provenance_established else 0}")
+
+
+def _establish_provenance(state: dict) -> None:
+    """The approved route, before a client exists. Failure prints the count and stops the run."""
+    global _provenance_established
+    _provenance_established = 1 if _settings_older_than_call(state) else 0
+    if _provenance_established != 1:
+        _emit_provenance_count()
+        raise ReplayAbort()
 
 
 def _settings_named() -> tuple[str, str]:
@@ -184,12 +230,13 @@ def _settings_named() -> tuple[str, str]:
 
 
 def _note_provenance() -> None:
-    """Abort when the saved call recorded a host and model and the settings no longer name them."""
+    """Abort when a recorded model or a recorded host does not match the settings. Each field stands alone."""
     global _settings_dirty
-    if _provenance_recorded != 1:
-        return
     host, model = _settings_named()
-    if host != _recorded_host or model != _recorded_model:
+    if _recorded_model is not None and model != _recorded_model:
+        _settings_dirty = True
+        raise ReplayAbort()
+    if _recorded_host is not None and host != _recorded_host:
         _settings_dirty = True
         raise ReplayAbort()
 
@@ -530,6 +577,8 @@ async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
     session.replay_clock = 0.0
     _remember_settings()
     _read_provenance(state)
+    _establish_provenance(state)
+    _note_provenance()
     questions = [app.item_from_record(q, Question) for q in state.get("questions") or []]
     _reset(app, questions)
     loaded = 0
@@ -663,7 +712,8 @@ def _emit_open(app) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     global _saved_fd, _dropped, _attempts, MAX_ATTEMPTS, MAX_INPUT_TOKENS
-    global _settings_before, _settings_dirty, _provenance_recorded, _recorded_host, _recorded_model
+    global _settings_before, _settings_dirty, _provenance_recorded, _provenance_established, _provenance_said
+    global _recorded_host, _recorded_model
     argv = list(sys.argv[1:] if argv is None else argv)
     home = clients = None
     saved_out = saved_err = devnull = None
@@ -677,6 +727,8 @@ def main(argv: list[str] | None = None) -> int:
         _settings_before = None
         _settings_dirty = False
         _provenance_recorded = 0
+        _provenance_established = 0
+        _provenance_said = False
         _recorded_host = None
         _recorded_model = None
         _remember_settings()
@@ -723,6 +775,7 @@ def main(argv: list[str] | None = None) -> int:
         emit(f"COUNT state_unchanged={1 if state_same else 0}")
         emit(f"COUNT config_unchanged={1 if config_same else 0}")
         emit(f"COUNT provenance_recorded={1 if _provenance_recorded else 0}")
+        _emit_provenance_count()
         _emit_ticks(app)
         _emit_open(app)
         emit(f"COUNT settings_loaded={stats.get('settings_loaded', 0)}")
@@ -770,6 +823,7 @@ def main(argv: list[str] | None = None) -> int:
         code = 0 if all(gates.values()) else 1
         emit(f"RESULT {'PASS' if code == 0 else 'FAIL'}")
     except ReplayAbort:
+        _emit_provenance_count()
         emit("RESULT ABORT")
         code = 1
     except _JevOff:

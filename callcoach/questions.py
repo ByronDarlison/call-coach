@@ -75,6 +75,17 @@ class Item:
     decision_part0: float | None = None  # None on a single-line question
     decision_support: list = field(default_factory=list)  # ids of the scoring events this tick rests on
 
+    def __post_init__(self) -> None:
+        """Offer bookkeeping stays off the saved record. Fresh items and old saves start from the same defaults."""
+        if not hasattr(self, "late_answer"):
+            self.late_answer = False
+        if not hasattr(self, "reopens"):
+            self.reopens = 0
+        if not hasattr(self, "scope_blocked_revs"):
+            self.scope_blocked_revs = {}
+        if not hasattr(self, "window_revs"):
+            self.window_revs = {}
+
     @property
     def answered(self) -> bool:
         return self.status == "answered"
