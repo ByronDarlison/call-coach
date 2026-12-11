@@ -122,7 +122,8 @@ class ScoreTests(unittest.TestCase):
         apply_final_scores([q], {"1": (0.8, None)}, LIMITS)
         self.assertFalse(q.answered)
         apply_final_scores([q], {"1": (0.92, None)}, LIMITS)
-        self.assertEqual(q.decided_by, "jev, answered elsewhere")  # never asked: credited from elsewhere
+        self.assertEqual(q.status, "open")  # never asked: offered, not ticked
+        self.assertTrue(q.early_answer)
 
 
 class JevResponseTests(unittest.IsolatedAsyncioTestCase):
@@ -213,7 +214,7 @@ class NextQuestionTests(unittest.TestCase):
     def test_order_continues_from_the_last_question_asked_then_wraps(self):
         self.s.lines = [line(0, "You", "How many emails?")]
         app.mark_asked("3", self.s.lines[0])
-        self.assertEqual(self.s.next_item()[0].number, 4)  # not question 1, which was passed over
+        self.assertEqual(self.s.next_item()[0].number, 1)  # earliest open question, including ones passed over
         self.s.questions[3].decide("answered", "you")
         self.assertEqual(self.s.next_item()[0].number, 1)  # the end of the list: back to the ones missed
 
@@ -340,8 +341,9 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.s.state, "listening")
 
     async def test_wrap_up_does_not_hide_a_last_question(self):
-        app.jev = FakeJev(interviewer=LineCheck(is_question=0.9, ending=0.9, match="4", match_score=0.9))
-        self.s.lines = [line(0, "You", "Last one, what reply rate?")]
+        app.jev = FakeJev(interviewer=LineCheck(is_question=0.9, ending=0.9, match="4", match_score=0.9,
+                                              match_margin=0.9))
+        self.s.lines = [line(0, "You", "Last one, what reply rate did you record this quarter?")]
         await app.review_line(self.s.lines[0])
         self.assertTrue(self.s.questions[3].asked)
 
@@ -584,7 +586,7 @@ class StillOpenReplayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_asking_moves_ask_next_on_but_keeps_the_notes_in_view(self):
         app.jev = FakeJev(interviewer=LineCheck(is_question=0.99, match="1", match_score=0.99, substantive=0.99))
-        self.s.lines = [line(0, "You", "What do you want from the business?")]
+        self.s.lines = [line(0, "You", "What do you want from the business this year?")]
         await app.review_line(self.s.lines[0])
         snap = self.s.snapshot(with_transcript=False)
         self.assertEqual(snap["next"]["key"], "2")

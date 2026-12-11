@@ -64,6 +64,27 @@ class Item:
     plan_review: dict | None = None
     review_after: int | None = None  # superseded evidence before this turn cannot tick it again
     partial_at_stop: bool = False
+    windows: list = field(default_factory=list)  # per ask: [start, end or None]; recomputed, never trusted from a file
+    early_answer: bool = False  # evidence outside this question's own windows; never ticks by itself
+    not_checked: bool = False  # a closed check returned nothing usable
+    raw_best: float | None = None  # highest answered or part value returned, scope gate or not
+    scope_best: float | None = None  # highest scope value returned
+    decision_window: int | None = None  # window index of the last counted pass
+    decision_rev: str | None = None  # revision of that pass; never printed
+    decision_scope: float | None = None
+    decision_part0: float | None = None  # None on a single-line question
+    decision_support: list = field(default_factory=list)  # ids of the scoring events this tick rests on
+
+    def __post_init__(self) -> None:
+        """Offer bookkeeping stays off the saved record. Fresh items and old saves start from the same defaults."""
+        if not hasattr(self, "late_answer"):
+            self.late_answer = False
+        if not hasattr(self, "reopens"):
+            self.reopens = 0
+        if not hasattr(self, "scope_blocked_revs"):
+            self.scope_blocked_revs = {}
+        if not hasattr(self, "window_revs"):
+            self.window_revs = {}
 
     @property
     def answered(self) -> bool:
@@ -84,6 +105,9 @@ class Item:
         self.skip_reason = reason if status == "skipped" else None
         self.manual = by in ("you", "ai")
         self.partial_at_stop = False
+        self.early_answer = False
+        self.late_answer = False
+        self.not_checked = False
 
     def record(self) -> dict:
         out = asdict(self)
@@ -113,6 +137,16 @@ class Question(Item):
         """Forget every line score (a correction or a hand-back to Jev): they rest on old evidence."""
         self.part_best, self.part_hits, self.part_revs, self.part_lines, self.parts_answered = [], [], [], [], 0
         self.part_counted, self.part_covered = [], None
+
+    def parts_state(self) -> list:
+        """None before the question is asked; covered or not covered after, one entry per line."""
+        total = self.parts_total
+        if not total:
+            return []
+        if not self.asked:
+            return [None] * total
+        covered = set(self.part_covered or [])
+        return ["covered" if n in covered else "not covered" for n in range(total)]
 
     @property
     def parts_total(self) -> int:

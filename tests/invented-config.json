@@ -1,0 +1,6 @@
+{
+  "jev": {
+    "url": "https://broker.example/v1/systemone",
+    "model": "m"
+  }
+}

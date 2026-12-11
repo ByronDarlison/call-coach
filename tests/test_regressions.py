@@ -247,7 +247,7 @@ class PickTests(unittest.TestCase):
         self.assertIs(s.next_item()[0], f)
         app.mark_asked("3", s.lines[1])
         self.assertIsNot(s.next_item()[0], f)
-        self.assertEqual(s.next_item()[0].number, 4)
+        self.assertEqual(s.next_item()[0].number, 1)  # earliest open question after the stale pick is dropped
 
 
 class ScoringIdentityTests(unittest.IsolatedAsyncioTestCase):

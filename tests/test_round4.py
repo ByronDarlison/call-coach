@@ -191,11 +191,11 @@ class SameEvidenceTests(unittest.TestCase):
     def test_one_pass_for_identical_evidence_across_purposes(self):
         s = fresh_session()
         s.lines = [line(i, "Them", "x" * 50) for i in range(5)]
-        q = s.questions[1]
+        q = s.questions[0]
         q.asked = True
         rev = app.revision(s.lines)
-        app.decide([q], {"2": (0.5, None)}, {"2": rev}, s.lines)  # as the window pass would
-        app.decide([q], {"2": (0.5, None)}, {"2": rev}, s.lines)  # as the stretch pass would
+        app.decide([q], {"1": (0.5, None)}, {"1": rev}, s.lines)  # as the window pass would
+        app.decide([q], {"1": (0.5, None)}, {"1": rev}, s.lines)  # as the stretch pass would
         self.assertEqual((q.high_passes, q.status), (1, "open"))
 
 
