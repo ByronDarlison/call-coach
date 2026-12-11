@@ -21,6 +21,7 @@ from pathlib import Path
 
 import httpx
 
+from .questions import Question
 from .review import conversation_evidence, is_conversation_count, requires_conversation_count
 
 SCORING_VERSION = "2026-12-11.1"
@@ -741,6 +742,55 @@ def support_record(window, revision: str, lines, score, scope, part0) -> dict:
             "score": score, "scope": scope, "part0": part0}
 
 
+def note_scope_blocked(item, window, revision: str, score, scope, limits: dict) -> None:
+    """Remember one own-window result that cleared the answer bar and sat under the scope gate.
+    The same revision is kept once. This does not tick and does not set the offer by itself."""
+    spans = getattr(item, "windows", None) or []
+    if not isinstance(item, Question) or not isinstance(window, int) or window < 0 or window >= len(spans):
+        return
+    if not revision or not isinstance(score, (int, float)) or isinstance(score, bool):
+        return
+    if not isinstance(scope, (int, float)) or isinstance(scope, bool):
+        return
+    if score < bar_for(item, limits) or scope >= limits.get("scope", DEFAULTS["scope"]):
+        return
+    start = spans[window][0]
+    book = getattr(item, "scope_blocked_revs", None)
+    if not isinstance(book, dict):
+        book = {}
+        item.scope_blocked_revs = book
+    had = book.setdefault(start, [])
+    if revision not in had:
+        had.append(revision)
+
+
+def scope_blocked_ready(item, limits: dict) -> bool:
+    """True when closed own windows hold at least `passes` scope-blocked revisions."""
+    spans = getattr(item, "windows", None) or []
+    closed = {start for start, end in spans if isinstance(end, int)}
+    if not closed:
+        return False
+    book = getattr(item, "scope_blocked_revs", None) or {}
+    revs = {rev for start, found in book.items() if start in closed for rev in (found or [])}
+    return len(revs) >= limits.get("passes", DEFAULTS["passes"])
+
+
+def offer_scope_blocked(item, limits: dict) -> bool:
+    """Offer a hand tick for a scope-blocked answer heard twice in a closed own window.
+    Reuses early_answer. Never ticks. Returns True when the flag changes."""
+    if not isinstance(item, Question) or item.manual or item.status != "open" or by_hand(item):
+        return False
+    if item.early_answer or not scope_blocked_ready(item, limits):
+        return False
+    item.early_answer = True
+    return True
+
+
+def clear_scope_blocked(item) -> None:
+    """Drop scope-blocked revisions when the evidence they rest on is discarded."""
+    item.scope_blocked_revs = {}
+
+
 def note_window_revision(item, window, revision: str) -> None:
     """Remember a revision this window had when it was scored. Later lines must not rewrite that history."""
     spans = getattr(item, "windows", None) or []
@@ -854,6 +904,10 @@ def apply_scores(items: list, scores: dict, revisions: dict[str, str], limits: d
         rev = revisions.get(item.key, "")
         note_window_revision(item, window, rev)
         if item.key + "/scope" in scores and (scope is None or scope < limits.get("scope", DEFAULTS["scope"])):
+            heard = part0 if scored_parts(item) else answered
+            note_scope_blocked(item, window, rev, heard, scope, limits)
+            if offer_scope_blocked(item, limits):
+                changed = True
             _trace_item(item, window=window, length=len(ids), phase=phase, scope=scope,
                         answered=answered, part0=part0, branch="scope_gate")
             continue

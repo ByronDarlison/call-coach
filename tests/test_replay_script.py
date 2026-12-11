@@ -130,6 +130,7 @@ class ReplayScriptTests(unittest.TestCase):
         self.assertIn("lens=3", question)
         self.assertIn("COUNT ticks_auto=", result.stdout)
         self.assertIn("COUNT ticks_checked=", result.stdout)
+        self.assertIn("COUNT scope_blocked_offers=", result.stdout)
         self.assertNotIn(SENTINEL, result.stdout + result.stderr)
 
     def test_generic_counts_split_listed_from_off_list(self):

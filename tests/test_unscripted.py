@@ -480,6 +480,73 @@ class OracleTests(unittest.TestCase):
         self.assertEqual((auto, checked), (1, 1))
 
 
+class ScopeBlockedTests(unittest.TestCase):
+    def _asked(self, number, several=False):
+        s = fill(session(), 20)
+        q = s.questions[1] if several else s.questions[0]
+        app.mark_asked(str(number), s.lines[4])
+        return s, q
+
+    def _block(self, q, rev, answered, scope, part0=None):
+        scores = {q.key: (answered, None), q.key + "/scope": (scope, None)}
+        if part0 is not None:
+            scores[part_key(q.key, 0)] = (part0, None)
+        apply_scores([q], scores, {q.key: rev}, app.limits, [6], {q.key: 0})
+
+    def test_scope_blocked_twice_in_closed_window_offers_early_answer(self):
+        s, q = self._asked(2, several=True)
+        self.assertIsNone(q.windows[0][1])
+        self._block(q, "rev-one", 0.10, 0.20, part0=0.50)
+        self._block(q, "rev-two", 0.10, 0.20, part0=0.60)
+        self.assertFalse(q.early_answer)
+        app.mark_asked("3", s.lines[12])
+        self.assertIsNotNone(q.windows[0][1])
+        self.assertTrue(q.early_answer)
+        self.assertEqual(q.status, "open")
+        self.assertNotIn(q.decided_by, ("jev", "jev at stop"))
+
+    def test_scope_blocked_once_stays_silent(self):
+        s, q = self._asked(2, several=True)
+        self._block(q, "rev-one", 0.10, 0.20, part0=0.80)
+        app.mark_asked("3", s.lines[12])
+        self.assertFalse(q.early_answer)
+        self.assertEqual(q.status, "open")
+
+    def test_scope_blocked_open_window_stays_silent(self):
+        s, q = self._asked(2, several=True)
+        self._block(q, "rev-one", 0.10, 0.20, part0=0.50)
+        self._block(q, "rev-two", 0.10, 0.20, part0=0.70)
+        self.assertIsNone(q.windows[0][1])
+        self.assertFalse(q.early_answer)
+        self.assertEqual(q.status, "open")
+        self.assertFalse(app.scope_blocked_ready(q, app.limits))
+
+    def test_scope_blocked_offer_never_ticks_and_hand_tick_clears(self):
+        s, q = self._asked(2, several=True)
+        self._block(q, "rev-one", 0.10, 0.20, part0=0.50)
+        self._block(q, "rev-two", 0.10, 0.20, part0=0.70)
+        app.mark_asked("3", s.lines[12])
+        self.assertTrue(q.early_answer)
+        self.assertEqual(q.status, "open")
+        self.assertTrue(all(v == 0 for v in app.off_topic_tally([q]).values()))
+        self.assertEqual(app.automatic_tick_counts([q]), (0, 0))
+        app.set_state(q.key, "answered", "you")
+        self.assertFalse(q.early_answer)
+        self.assertEqual(q.decided_by, "you")
+
+    def test_single_line_uses_answered_for_scope_blocked(self):
+        s, q = self._asked(1)
+        self._block(q, "rev-one", 0.10, 0.20, part0=0.90)
+        self._block(q, "rev-two", 0.10, 0.20, part0=0.90)
+        app.mark_asked("3", s.lines[12])
+        self.assertFalse(q.early_answer)
+        self._block(q, "rev-one", 0.50, 0.20)
+        self._block(q, "rev-two", 0.46, 0.20)
+        self.assertTrue(q.early_answer)
+        self.assertEqual(q.status, "open")
+        self.assertEqual(q.answered, False)
+
+
 class TraceTests(unittest.TestCase):
     def test_trace_hook_numbers_only(self):
         from callcoach import jev as jevmod

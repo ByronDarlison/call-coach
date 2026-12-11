@@ -44,7 +44,8 @@ from .audio import Pipeline, Segment
 from .review import DATE, answer_review, date_reviews, date_value, plan_review, plan_review_dates
 from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
                   score_names, scored_parts, scores_from_names, support_record, note_returned,
-                  note_window_revision, thresholds, turns_json, by_hand, JEV_DECIDERS)
+                  note_window_revision, offer_scope_blocked, scope_blocked_ready, clear_scope_blocked,
+                  thresholds, turns_json, by_hand, JEV_DECIDERS)
 from .doctor import model_path
 from .questions import (MAX_FILE_BYTES, Followup, Item, Question, parse_questions, render_results,
                         render_transcript)
@@ -302,6 +303,9 @@ class Session:
                 item.asked = False
                 item.asked_line = None
                 item.stretch_end = None
+        for item in self.items():
+            if isinstance(item, Question):
+                offer_scope_blocked(item, limits)
 
     def stretch(self, item: Item) -> tuple[int, int | None] | None:
         """The first real ask and the end of the last window, for views that still read one span."""
@@ -1186,6 +1190,7 @@ async def reconsider_answers(max_items: int | None = 4) -> bool:
         item.evidence_rev, item.scored_rev, item.counted_revs = "", "", []
         item.pass_lines = []
         clear_decision(item)
+        clear_scope_blocked(item)
         if isinstance(item, Question):
             item.clear_parts()
         clear_scores()  # discard old positive evidence and invalidate in-flight scoring
@@ -1304,8 +1309,8 @@ def apply_cached() -> bool:
     scored for that are still open (including any asked since), then every current stretch. Answers that
     came back for evidence that later changed count once that evidence is current again, and answers
     cached before a question was asked count against the asked bar once it is."""
-    session.refresh_stretches()
     changed = False
+    session.refresh_stretches()
     window, window_rev, _ = current_window(open_items())
     scored_for = cache.get("window_items", {}).get(window_rev, set())
     if window:
@@ -1360,6 +1365,11 @@ def window_revisions(item: Item) -> set[str]:
         if lines:
             found.add(revision(lines))
     return found
+
+
+def scope_blocked_offer_count() -> int:
+    """Questions currently offered because a closed window heard a scope-blocked answer twice."""
+    return sum(1 for item in session.questions if item.early_answer and scope_blocked_ready(item, limits))
 
 
 def clear_decision(item: Item) -> None:
@@ -1754,6 +1764,8 @@ async def final_scores(timeout: float | None = None) -> str | None:
             t.cancel()
         await asyncio.gather(*tasks_, return_exceptions=True)
         apply_final_scores(open_, best, limits, source, inside, support)
+        for item in session.questions:
+            offer_scope_blocked(item, limits)
         settle_not_checked(open_, final_complete)
         for item in open_:
             if item.status == "answered":
@@ -2256,6 +2268,7 @@ def set_state(key: str, state: str, actor: str, reason: str | None = None) -> It
         clear_decision(item)
         item.partial_at_stop = False
         item.early_answer = False
+        clear_scope_blocked(item)
         item.raw_best = None
         item.scope_best = None
         if isinstance(item, Question):
@@ -3044,6 +3057,7 @@ def invalidate(line: dict) -> None:
             item.counted_revs = []
             item.partial_at_stop = False
             item.early_answer = False
+            clear_scope_blocked(item)
             if item.decided_by not in JEV_DECIDERS:
                 clear_decision(item)
             if isinstance(item, Question):
