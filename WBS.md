@@ -33,7 +33,7 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 - [x] Closing guard, including overrides and the queue. `tests/test_unscripted.py`.
 - [x] One invented transcript with the named shapes. `tests/fixtures_unscripted.py`.
 - [x] Existing order, re-ask, answer timing, scoring cache, planned length, and screen share suites still pass. `tests/test_core.py`, `tests/test_reask_and_parts.py`, `tests/test_answer_timing.py`, `tests/test_scoring_cache.py`, `tests/test_planned_length.py`, `tests/test_screen_share.py`.
-- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 374 tests, OK.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 386 tests, OK.
 
 ## Repair 1
 
@@ -71,6 +71,13 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 - [x] Replay gates fail on a listed generic match, Closing before the nudge, a changed settings hash, a changed state hash, a dropped line, and any tally count. Caps cannot rise past 4,000 attempts or 25,000,000 tokens. The token and missing-usage limits stop at the limit. A `ReplayAbort` from a Stop job ends the run. Reset clears nested follow-ups. `tests/test_replay_script.py`.
 - [x] One invented transcript plays the named shapes and the oracle passes. `tests/fixtures_unscripted.py` `journey`. `tests/test_unscripted.py` `test_one_transcript_covers_the_unscripted_shapes`.
 - [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 374 tests, OK.
+
+## Repair 7
+
+- [x] An open automatic asked question is offered, and never ticked, when the log holds a complete qualifying event that its counted passes do not cite. A contradiction reopen is no exception. A failed, suspect, or changed line, an over-cap span, a line outside the event's own bounds, a cited event, and a hand tick do not leave the offer up. `tests/test_unscripted.py` `OnceHeardTests`.
+- [x] A scope-gated reply, latest talk after the ask, an outside reply, and a final outside or whole-call reply each append one event. The aggregated Stop dictionary does not feed `raw_best`. Two final replies are not stored as one event. `OnceHeardTests`.
+- [x] Replay prints `COUNT open_q` for every open listed question that was asked, and `COUNT once_heard_offers`. `scripts/replay_call.py`.
+- [x] Full suite: `.venv/bin/python -m unittest discover -s tests -t .`. 386 tests, OK.
 
 ## Gates this session can prove
 

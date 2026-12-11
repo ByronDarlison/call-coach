@@ -746,6 +746,7 @@ def support_record(window, revision: str, lines, score, scope, part0) -> dict:
 
 
 note_event = None  # app sets this to the append-only scoring log
+note_hearing = None  # app sets this to log a reply that is not a counted pass
 resolve_event = None
 
 
@@ -918,6 +919,8 @@ def apply_scores(items: list, scores: dict, revisions: dict[str, str], limits: d
         rev = revisions.get(item.key, "")
         note_window_revision(item, window, rev)
         if item.key + "/scope" in scores and (scope is None or scope < limits.get("scope", DEFAULTS["scope"])):
+            if note_hearing is not None:
+                note_hearing(item, phase, ids, answered, scope, part0)
             heard = part0 if scored_parts(item) else answered
             note_scope_blocked(item, window, rev, heard, scope, limits)
             if offer_scope_blocked(item, limits):
@@ -1054,7 +1057,6 @@ def apply_final_scores(items: list, scores: dict, limits: dict, sources: dict | 
     item, from the own-window job that supplied the counted score."""
     held = support or {}
     for item in items:
-        note_returned(item, scores)
         scope = _scope_value(scores, item.key)
         answered = scores.get(item.key, (None, None))[0]
         part0 = scores.get(part_key(item.key, 0), (None, None))[0] if scored_parts(item) else None

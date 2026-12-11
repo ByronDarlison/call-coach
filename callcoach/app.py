@@ -1201,6 +1201,7 @@ async def reconsider_answers(max_items: int | None = 4) -> bool:
         item.status, item.decided_by, item.decided_at, item.decision_score = "open", None, None, None
         valid_ids = {l["id"] for l in later if l["speaker"] == "Them"}
         item.review_after = correction if correction in valid_ids else later[-1]["id"]
+        item.reopens = int(getattr(item, "reopens", 0) or 0) + 1
         item.high_passes, item.best_score, item.answered_score = 0, 0.0, 0.0
         item.evidence_rev, item.scored_rev, item.counted_revs = "", "", []
         item.pass_lines = []
@@ -1261,6 +1262,7 @@ async def score_pass(now: float | None = None) -> bool:
             note_window_check(item, rev, indexes.get(item.key))
     changed |= await score_outside(now, call)
     changed |= apply_cached()
+    changed |= offer_once_heard()
     # Keep the answers for the evidence in use now and for the most recent other evidence (a window can close
     # back to evidence it had before); drop the rest so a long call does not grow the cache without end.
     window, window_rev, _ = current_window(open_items())
@@ -1292,6 +1294,7 @@ def apply_window(window: list[dict], rev: str, items: list[Item]) -> bool:
         if fit is not None:
             item.fit_score = fit
         note_returned(item, scores)
+        _hear_scores(item, "live", window, scores)
         if not session.eligible(item):
             continue
         answered = scores.get(item.key, (None, None))[0]
@@ -1482,13 +1485,18 @@ def _raw_bounds(item: Item, window) -> tuple[int | None, int | None]:
     return start, end
 
 
-def append_scoring_event(item: Item, phase: str, window, revision: str, lines, score, scope, part0) -> int:
-    """Append one event. The call never edits or removes an earlier event."""
+def append_scoring_event(item: Item, phase: str, window, revision: str, lines, score, scope, part0,
+                         span: tuple[int, int] | None = None) -> int:
+    """Append one event. The call never edits or removes an earlier event.
+    span is the raw bounds of a reply that is not one of the question's stored windows."""
     if not hasattr(session, "scoring_events"):
         session.scoring_events = []
         session.scoring_index = {}
         session.scoring_seq = 0
-    raw_start, raw_end = _raw_bounds(item, window)
+    if span is None:
+        raw_start, raw_end = _raw_bounds(item, window)
+    else:
+        raw_start, raw_end = span
     session.scoring_seq = int(getattr(session, "scoring_seq", 0)) + 1
     event = ScoringEvent(
         id=session.scoring_seq,
@@ -1619,7 +1627,100 @@ def _line_inside_raw(event: ScoringEvent, line_id: int) -> bool:
     return True
 
 
+def hear_reply(item: Item, phase: str, lines, score, scope, part0) -> int | None:
+    """Log one complete reply that is not a counted pass. The same reply is not appended twice."""
+    several = isinstance(item, Question) and item.parts_total > 0
+    measure = part0 if several else score
+    if not _unit_number(measure) or not _unit_number(scope):
+        return None
+    ids = tuple(n for n in lines if isinstance(n, int) and not isinstance(n, bool))
+    if not ids:
+        return None
+    if not hasattr(session, "scoring_events"):
+        session.scoring_events = []
+        session.scoring_index = {}
+        session.scoring_seq = 0
+    by_id = {line["id"]: line for line in session.lines if isinstance(line.get("id"), int)}
+    if any(n not in by_id for n in ids):
+        return None
+    rev = revision([by_id[n] for n in ids])
+    for event in session.scoring_events:
+        if (event.key == str(item.key) and event.revision == rev and event.lines == ids
+                and event.score == score and event.scope == scope and event.part0 == part0):
+            return event.id
+    return append_scoring_event(item, phase, None, rev, ids, score, scope, part0,
+                                span=(min(ids), max(ids) + 1))
+
+
+def _hear_scores(item: Item, phase: str, lines, scores: dict) -> int | None:
+    """Log the answered score, scope and part 0 from this one reply."""
+    answered = scores.get(item.key, (None, None))[0]
+    scope = scores.get(item.key + "/scope", (None, None))[0] if item.key + "/scope" in scores else None
+    part0 = scores.get(part_key(item.key, 0), (None, None))[0] if scored_parts(item) else None
+    ids = [line["id"] if isinstance(line, dict) else line for line in lines]
+    return hear_reply(item, phase, ids, answered, scope, part0)
+
+
+def event_bars_and_bounds(item: Item, event: ScoringEvent) -> bool:
+    """The ruling's bars and the event's own raw bounds. 0.45 and 0.5 are the existing bars."""
+    if not isinstance(event, ScoringEvent) or event.key != str(item.key):
+        return False
+    several = isinstance(item, Question) and item.parts_total > 0
+    measure = event.part0 if several else event.score
+    if not _unit_number(measure) or float(measure) < 0.45:
+        return False
+    if not _unit_number(event.scope) or float(event.scope) < 0.5:
+        return False
+    if not event.lines or not isinstance(event.raw_start, int):
+        return False
+    if any(not _line_inside_raw(event, n) for n in event.lines):
+        return False
+    if isinstance(event.raw_end, int):
+        return event.raw_end - event.raw_start <= ASK_WINDOW_LINES
+    return max(event.lines) - event.raw_start + 1 <= ASK_WINDOW_LINES
+
+
+def _event_lines_live(event: ScoringEvent) -> bool:
+    """False once a scored line is failed, suspect, missing, or its text has changed."""
+    by_id = {line["id"]: line for line in session.lines if isinstance(line.get("id"), int)}
+    for n in event.lines:
+        line = by_id.get(n)
+        if line is None or line.get("failed") or line.get("suspect"):
+            return False
+    return _event_agrees(event)
+
+
+def _once_heard(item: Item) -> bool:
+    """An open automatic asked question has a qualifying event that its counted passes do not cite."""
+    if not isinstance(item, Question) or item.status != "open" or item.manual or by_hand(item) or not item.asked:
+        return False
+    cited = {entry for entry in (item.decision_support or []) if isinstance(entry, int)}
+    for event in getattr(session, "scoring_events", []):
+        if event.id in cited or event.key != str(item.key):
+            continue
+        if event_bars_and_bounds(item, event) and _event_lines_live(event):
+            return True
+    return False
+
+
+def offer_once_heard(items: list[Item] | None = None) -> bool:
+    """Offer a qualifying event that no longer counts. It never ticks."""
+    changed = False
+    pool = items if items is not None else session.questions
+    for item in pool:
+        if _once_heard(item) and not item.early_answer:
+            item.early_answer = True
+            changed = True
+    return changed
+
+
+def once_heard_offer_count() -> int:
+    """Questions currently offered because a qualifying event is not among their counted passes."""
+    return sum(1 for item in session.questions if _once_heard(item) and item.early_answer)
+
+
 _jev.note_event = log_scoring_event
+_jev.note_hearing = hear_reply
 _jev.resolve_event = event_by_id
 
 
@@ -1730,6 +1831,7 @@ def apply_outside(rev: str, lines: list[dict], items: list[Item]) -> bool:
         if item.status != "open" or item.manual:
             continue
         note_returned(item, scores)
+        _hear_scores(item, "live", lines, scores)
         if offer_late(item, scores, limits, lines):
             changed = True
     return changed
@@ -1939,6 +2041,7 @@ async def final_scores(timeout: float | None = None) -> str | None:
             for item in items:
                 note_returned(item, scores)
                 offer_late(item, scores, limits, part)
+                _hear_scores(item, "stop", part, scores)
             return
         if any(v[0] is None for v in scores.values()):
             unanswered += 1  # a failed request (or part of one): what did come back still counts
@@ -1951,10 +2054,15 @@ async def final_scores(timeout: float | None = None) -> str | None:
             else:
                 report["failed"] += 1
         # Never combine a high answer from one chunk with scope validation from another.
+        low_scope = False
         for item in items:
             scope = scores.get(item.key + "/scope")
             if scope is not None and (scope[0] is None or scope[0] < limits["scope"]):
-                return
+                low_scope = True
+        if low_scope:
+            for item in items:
+                _hear_scores(item, "stop", part, scores)
+            return
         ids = [l["id"] for l in part]
         for key, (answered, _) in scores.items():
             if answered is not None and (best.get(key, (None,))[0] or -1) < answered:
@@ -1962,6 +2070,8 @@ async def final_scores(timeout: float | None = None) -> str | None:
             if own_window and answered is not None and (inside.get(key, (None,))[0] or -1) < answered:
                 inside[key] = (answered, None)
         if not own_window:
+            for item in items:
+                _hear_scores(item, "stop", part, scores)
             return
         for item in items:
             scope = scores.get(item.key + "/scope", (None, None))[0]
@@ -2016,6 +2126,7 @@ async def final_scores(timeout: float | None = None) -> str | None:
                     item.decision_lines = sorted(ids if scored_parts(item) else set(source.get(item.key, [])))
             elif item.partial_at_stop:
                 item.decision_lines = source.get(any_key(item.key), [])
+        offer_once_heard()
     problems = []
     if late:
         problems.append(f"the time limit cut off {len(late)} of {len(jobs)} checks")

@@ -842,5 +842,198 @@ class JourneyTests(unittest.IsolatedAsyncioTestCase):
             await app.final_scores()
 
 
+class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
+    """An asked question is offered when a complete reply qualifies and is not a counted pass."""
+
+    def _asked(self):
+        s = fill(session(), 20)
+        q = s.questions[0]
+        app.mark_asked("1", s.lines[0])
+        q.early_answer = False
+        q.decision_support = []
+        return s, q
+
+    def test_uncounted_qualifying_event_offers_early_answer(self):
+        _s, q = self._asked()
+        event_id = app.hear_reply(q, "live", [12, 13], 0.90, 0.94, None)
+        self.assertIsNotNone(event_id)
+        self.assertEqual(app.hear_reply(q, "live", [12, 13], 0.90, 0.94, None), event_id)
+        self.assertEqual(sum(1 for event in app.session.scoring_events if event.id == event_id), 1)
+        self.assertNotIn(event_id, q.decision_support or [])
+        self.assertTrue(app.offer_once_heard([q]))
+        self.assertTrue(q.early_answer)
+        self.assertEqual(q.status, "open")
+        self.assertNotEqual(q.decided_by, "jev")
+
+    async def test_offer_after_contradiction_reopen_never_ticks(self):
+        s, q = self._asked()
+        event_id = app.hear_reply(q, "live", [4], 0.90, 0.94, None)
+        q.decision_lines = [4]
+        q.decision_support = [event_id]
+        q.status = "answered"
+        q.decided_by = "jev"
+        for line in s.lines:
+            line["screened"] = True
+        s.lines[6]["speaker"] = "Them"
+
+        async def contradiction(item, accepted, later):
+            return {"score": 0.95, "line_id": later[-1]["id"]}
+
+        app.jev = FakeJev()
+        app.jev.contradiction = contradiction
+        self.assertTrue(await app.reconsider_answers())
+        self.assertEqual(q.status, "open")
+        self.assertIsNone(q.decided_by)
+        self.assertEqual(q.decision_support, [])
+        self.assertEqual(q.reopens, 1)
+        self.assertGreater(q.review_after, 4)
+        self.assertTrue(app.offer_once_heard([q]))
+        self.assertTrue(q.early_answer)
+        self.assertEqual(q.status, "open")
+
+    def test_event_on_invalidated_line_not_offered(self):
+        s, q = self._asked()
+        app.hear_reply(q, "live", [12], 0.90, 0.94, None)
+        s.lines[12]["suspect"] = True
+        self.assertFalse(app.offer_once_heard([q]))
+        self.assertFalse(q.early_answer)
+        s.lines[12]["suspect"] = False
+        s.lines[12]["failed"] = True
+        self.assertFalse(app.offer_once_heard([q]))
+        s.lines[12]["failed"] = False
+        s.lines[12]["text"] = "The line was rewritten."
+        self.assertFalse(app.offer_once_heard([q]))
+        self.assertFalse(q.early_answer)
+
+    def test_event_over_cap_or_outside_bounds_not_offered(self):
+        _s, q = self._asked()
+        app.append_scoring_event(q, "live", None, "rev-long", (12,), 0.90, 0.94, None, span=(0, 80))
+        app.append_scoring_event(q, "live", None, "rev-out", (12,), 0.90, 0.94, None, span=(20, 30))
+        self.assertFalse(app.offer_once_heard([q]))
+        self.assertFalse(q.early_answer)
+        self.assertEqual(q.status, "open")
+
+    def test_counted_event_does_not_double_offer(self):
+        _s, q = self._asked()
+        event_id = app.hear_reply(q, "live", [12], 0.50, 0.90, None)
+        q.decision_support = [event_id]
+        self.assertFalse(app.offer_once_heard([q]))
+        self.assertFalse(q.early_answer)
+        self.assertEqual(q.status, "open")
+
+    def test_hand_tick_clears_offer(self):
+        _s, q = self._asked()
+        app.hear_reply(q, "live", [12], 0.90, 0.94, None)
+        app.offer_once_heard([q])
+        self.assertTrue(q.early_answer)
+        app.set_state("1", "answered", "you")
+        self.assertFalse(q.early_answer)
+        self.assertEqual(q.decided_by, "you")
+
+    def test_scope_gate_reply_is_logged(self):
+        s, q = self._asked()
+        q.windows = [[0, 12]]
+        apply_scores([q], {"1": (0.80, None), "1/scope": (0.10, None)}, {"1": "a"}, app.limits, [4, 5])
+        self.assertEqual(q.raw_best, 0.80)
+        self.assertEqual(q.scope_best, 0.10)
+        self.assertEqual(q.status, "open")
+        self.assertFalse(q.decision_support)
+        match = [event for event in s.scoring_events if event.score == 0.80 and event.scope == 0.10]
+        self.assertEqual(len(match), 1)
+        self.assertFalse(app.offer_once_heard([q]))
+        self.assertFalse(q.early_answer)
+
+    def test_latest_talk_after_the_ask_logs_a_complete_reply(self):
+        from callcoach.jev import answers_by_name
+        s, q = self._asked()
+        window = s.lines[4:8]
+        rev = app.revision(window)
+        scores = {"1": (0.90, None), "1/scope": (0.94, None)}
+        app.cache["answers"] = {rev: answers_by_name([q], scores, False)}
+        app.apply_window(window, rev, [q])
+        self.assertEqual(q.raw_best, 0.90)
+        self.assertEqual(q.scope_best, 0.94)
+        self.assertEqual(q.status, "open")
+        match = [event for event in s.scoring_events if event.score == 0.90 and event.scope == 0.94]
+        self.assertEqual(len(match), 1)
+        self.assertNotIn(match[0].id, q.decision_support or [])
+        self.assertTrue(app.offer_once_heard([q]))
+        self.assertTrue(q.early_answer)
+        self.assertNotEqual(q.status, "answered")
+
+    def test_outside_reply_is_logged(self):
+        from callcoach.jev import answers_by_name
+        s, q = self._asked()
+        q.windows = [[0, 3]]
+        lines = s.lines[3:6]
+        rev = app.revision(lines)
+        scores = {"1": (0.50, None), "1/scope": (0.90, None)}
+        app.cache["answers"] = {rev: answers_by_name([q], scores, False)}
+        self.assertFalse(app.apply_outside(rev, lines, [q]))
+        self.assertEqual(q.raw_best, 0.50)
+        self.assertFalse(q.early_answer)
+        match = [event for event in s.scoring_events if event.score == 0.50 and event.scope == 0.90]
+        self.assertEqual(len(match), 1)
+        self.assertTrue(app.offer_once_heard([q]))
+        self.assertTrue(q.early_answer)
+        self.assertEqual(q.status, "open")
+
+    def test_aggregated_final_dict_does_not_feed_raw_best(self):
+        _s, q = self._asked()
+        apply_final_scores([q], {"1": (0.90, None), "1/scope": (0.94, None)}, app.limits)
+        self.assertIsNone(q.raw_best)
+        self.assertIsNone(q.scope_best)
+        self.assertEqual(app.session.scoring_events, [])
+        self.assertTrue(q.early_answer)
+        self.assertEqual(q.status, "open")
+
+    async def _final_split(self, own, whole, outside):
+        s = session()
+        s.lines = [turn(i, "You" if i in (0, 3) else "Them", f"Turn {i} about the plan.") for i in range(6)]
+        app.mark_asked("1", s.lines[0])
+        app.mark_asked("4", s.lines[3])
+
+        class Split(FakeJev):
+            async def score(self, lines, items, **kwargs):
+                ids = {line["id"] for line in lines}
+                if 0 in ids and 5 in ids:
+                    answered, scope = whole
+                elif 0 in ids:
+                    answered, scope = own
+                else:
+                    answered, scope = outside
+                out = {}
+                for item in items:
+                    out[item.key] = (answered, None)
+                    out[item.key + "/scope"] = (scope, None)
+                return out
+
+        app.jev = Split()
+        await app.final_scores()
+        return s
+
+    async def test_final_outside_and_whole_call_reply_is_logged(self):
+        s = await self._final_split((0.42, 0.94), (0.90, 0.94), (0.90, 0.94))
+        q = s.questions[0]
+        match = [event for event in s.scoring_events
+                 if event.key == "1" and event.score == 0.90 and event.scope == 0.94]
+        self.assertGreaterEqual(len(match), 1)
+        self.assertTrue(all(event.id not in (q.decision_support or []) for event in match))
+        self.assertEqual(q.status, "open")
+        self.assertTrue(q.early_answer)
+        self.assertNotEqual(q.decided_by, "jev at stop")
+
+    async def test_mixed_final_replies_are_not_one_event(self):
+        s = await self._final_split((0.90, 0.10), (0.20, 0.94), (0.20, 0.94))
+        q = s.questions[0]
+        self.assertEqual(q.raw_best, 0.90)
+        self.assertEqual(q.scope_best, 0.94)
+        self.assertFalse(any(event.score == 0.90 and event.scope == 0.94 for event in s.scoring_events))
+        self.assertTrue(any(event.score == 0.90 and event.scope == 0.10 for event in s.scoring_events))
+        self.assertTrue(any(event.score == 0.20 and event.scope == 0.94 for event in s.scoring_events))
+        self.assertFalse(q.early_answer)
+        self.assertEqual(q.status, "open")
+
+
 if __name__ == "__main__":
     unittest.main()

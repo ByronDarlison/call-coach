@@ -340,6 +340,7 @@ def _wipe(item, question_cls) -> None:
     item.not_checked = False
     item.partial_at_stop = False
     item.review_after = None
+    item.reopens = 0
     item.skip_reason = None
     item.plan_review = None
     if isinstance(item, question_cls):
@@ -573,6 +574,22 @@ def _emit_ticks(app) -> None:
              f"lines_n={len(last.lines)} raw_len={raw_len}")
 
 
+def _emit_open(app) -> None:
+    """One COUNT line per open listed question that was asked, plus the once-heard offer count."""
+    from callcoach.questions import Question
+    for question in app.session.questions:
+        if not isinstance(question, Question) or question.status != "open" or not question.asked:
+            continue
+        events = [event for event in getattr(app.session, "scoring_events", [])
+                  if getattr(event, "key", None) == str(question.key)]
+        qualifying = sum(1 for event in events if app.event_bars_and_bounds(question, event))
+        reopened = int(getattr(question, "reopens", 0) or 0)
+        offered = 1 if question.early_answer else 0
+        emit(f"COUNT open_q={question.number} events={len(events)} qualifying={qualifying} "
+             f"reopened={reopened} offered={offered}")
+    emit(f"COUNT once_heard_offers={app.once_heard_offer_count()}")
+
+
 def main(argv: list[str] | None = None) -> int:
     global _saved_fd, _dropped, _attempts, MAX_ATTEMPTS, MAX_INPUT_TOKENS, _settings_before
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -629,6 +646,7 @@ def main(argv: list[str] | None = None) -> int:
         emit(f"COUNT state_unchanged={1 if state_same else 0}")
         emit(f"COUNT config_unchanged={1 if config_same else 0}")
         _emit_ticks(app)
+        _emit_open(app)
         emit(f"COUNT settings_loaded={stats.get('settings_loaded', 0)}")
         _emit_reqs(app.jev)
         for question in app.session.questions:
