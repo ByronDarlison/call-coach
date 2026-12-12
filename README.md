@@ -58,9 +58,13 @@ In Chrome you can install the page as an app (the install icon in the address ba
 
 ## Spoken live test
 
-`call-coach live-test` checks the running copy with invented words. It speaks three short questions through the speakers you name and plays three answers from a small helper app, then prints each step and either `LIVE TEST PASS` or `LIVE TEST FAIL`. It refuses before any sound when Call Coach is not idle, not reachable, in test mode, or the chosen microphone is already in use. It puts back the microphone, the captured app and the speaker volume, and it removes only the call it created. Answers play through the Mac's current default output, so that output should be the headset.
+`call-coach live-test` checks the running copy with invented words. With no options it stays silent: questions go through BlackHole 2ch, that same device is the microphone, and answers play into BlackHole 16ch. Speaker volume stays as it is. The command speaks three short questions and plays three answers from a small helper app, then prints each step and either `LIVE TEST PASS` or `LIVE TEST FAIL`. It refuses before any sound when Call Coach is not idle, not reachable, in test mode, or the chosen microphone is already in use. If BlackHole 2ch or BlackHole 16ch is missing, it refuses before any sound and prints one line naming that device. The line tells you to install it with `brew install --cask blackhole-2ch` or `brew install --cask blackhole-16ch`, then restart the Mac's sound service. It puts back the microphone and the captured app, and it removes only the call it created. With `--audible` it also puts back the speaker volume.
 
-    call-coach live-test --speakers "Mac mini Speakers" --mic "MX Brio" --volume 0.85
+    call-coach live-test
+
+`--audible` plays the old way: questions use Mac mini Speakers, the microphone is MX Brio, the volume is set to 0.85, and answers play through the Mac's current default output. Pass `--audible` before `--speakers`, `--mic` or `--volume`. Without `--audible` those flags leave the silent route in place. With `--audible`, the three flags still choose different speakers, a different microphone and a different volume.
+
+    call-coach live-test --audible --speakers "Mac mini Speakers" --mic "MX Brio" --volume 0.85
 
 `--you-voice` and `--them-voice` choose the voices (Samantha and Alex by default). The installer builds the helper. If that app is missing, the command builds it with swiftc.
 

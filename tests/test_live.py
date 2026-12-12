@@ -29,13 +29,16 @@ class FakeSay:
     def __init__(self, events: list) -> None:
         self.events = events
         self.available_calls = 0
+        self.missing: set[str] = set()
+        self.spoken_devices: list[str] = []
 
     def available(self, name: str) -> bool:
         self.available_calls += 1
-        return True
+        return name not in self.missing
 
     def speak(self, text: str, device_name: str, voice: str) -> None:
         self.events.append("speak")
+        self.spoken_devices.append(device_name)
         self.service.on_speak()
 
     def write(self, text: str, path: Path, voice: str) -> None:
@@ -53,6 +56,8 @@ class FakeSpeaker:
         self.quit_called = False
         self.mic_checks = 0
         self.busy_mic = False
+        self.volume_calls: list[tuple[str, float | None]] = []
+        self.launch_device: str | None = None
 
     def ensure(self) -> str | None:
         return None
@@ -62,14 +67,17 @@ class FakeSpeaker:
         return "yes" if self.busy_mic else "no"
 
     def volume(self, name: str, new: float | None = None) -> float | None:
+        self.volume_calls.append((name, new))
         if new is None:
             return self.level
         self.changed.append(new)
         self.level = new
         return new
 
-    def launch(self, folder: Path) -> None:
+    def launch(self, folder: Path, device: str | None = None) -> None:
+        # Play mode can name an output device. None keeps the system default output.
         self.launched = True
+        self.launch_device = device
 
     def play(self, folder: Path, audio: Path) -> None:
         self.events.append("play")
@@ -101,6 +109,7 @@ class FakeService:
         self.mic = None
         self.app = None
         self.dev_status = 404
+        self.mic_list = [{"id": MIC_ID, "name": "MX Brio"}]
 
     def on_speak(self) -> None:
         self.heard.append("You")
@@ -181,7 +190,7 @@ class FakeService:
             return self.dev_status, {}
         if path == "/api/devices" and method == "GET":
             apps = [{"id": livetest.BUNDLE, "name": "CCSpeaker"}] if self.speaker.launched else []
-            return 200, {"ok": True, "mics": [{"id": MIC_ID, "name": "MX Brio"}],
+            return 200, {"ok": True, "mics": self.mic_list,
                          "mic": self.mic, "apps": apps, "app": self.app}
         if path == "/api/device" and method == "POST":
             self.device_posts.append(dict(body or {}))
@@ -259,9 +268,16 @@ class LiveTestTests(unittest.TestCase):
         return {path.name for path in calls.iterdir() if path.is_dir()}
 
     def _run(self) -> int:
+        # The audible speaker, microphone and volume path moved behind --audible.
+        # These three flags still override that option's defaults.
         return livetest.main(
-            ["--speakers", "Mac mini Speakers", "--mic", "MX Brio", "--volume", "0.85"],
+            ["--audible", "--speakers", "Mac mini Speakers", "--mic", "MX Brio", "--volume", "0.85"],
             service=self.service, speaker=self.speaker, say=self.say,
+            clock=self.clock, sleep=self.clock.sleep, out=self.out)
+
+    def _main(self, argv: list[str]) -> int:
+        return livetest.main(
+            argv, service=self.service, speaker=self.speaker, say=self.say,
             clock=self.clock, sleep=self.clock.sleep, out=self.out)
 
     def test_pass_restores_settings_and_removes_only_its_call(self) -> None:
@@ -356,3 +372,80 @@ class LiveTestTests(unittest.TestCase):
         self.assertEqual((store.call_dir(OTHER) / "keep.txt").read_text(encoding="utf-8"), "keep\n")
         self.assertNotIn(OUR, text)
         self.assertNotIn(MIC_ID, text)
+
+    def test_silent_default_routes_both_devices_and_skips_volume(self) -> None:
+        self.service.mic_list = [
+            {"id": "bh-2ch", "name": "BlackHole 2ch"},
+            {"id": MIC_ID, "name": "MX Brio"},
+        ]
+        code = self._main([])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.say.spoken_devices, ["BlackHole 2ch", "BlackHole 2ch", "BlackHole 2ch"])
+        self.assertEqual(self.speaker.launch_device, "BlackHole 16ch")
+        self.assertEqual(self.events.count("play"), 3)
+        self.assertEqual(self.service.device_posts[0], {"mic": "bh-2ch", "app": livetest.BUNDLE})
+        self.assertEqual(self.speaker.volume_calls, [])
+        self.assertEqual(self.speaker.changed, [])
+        self.assertIn("LIVE TEST PASS", self.out.getvalue())
+
+    def test_missing_blackhole_2ch_refuses_before_sound(self) -> None:
+        code = self._main([])
+        text = self.out.getvalue()
+        self.assertEqual(code, 2)
+        self.assertEqual(text.splitlines()[0], (
+            "REFUSED: BlackHole 2ch is missing. Install it with brew install --cask blackhole-2ch, "
+            "then restart the Mac's sound service."))
+        self.assertNotIn("BlackHole 16ch", text)
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.speaker.launched)
+        self.assertEqual(self.speaker.volume_calls, [])
+        self.assertEqual(self.service.device_posts, [])
+
+    def test_missing_blackhole_16ch_refuses_before_sound(self) -> None:
+        self.service.mic_list = [{"id": "bh-2ch", "name": "BlackHole 2ch"}]
+        self.say.missing.add("BlackHole 16ch")
+        code = self._main([])
+        text = self.out.getvalue()
+        self.assertEqual(code, 2)
+        self.assertEqual(text.splitlines()[0], (
+            "REFUSED: BlackHole 16ch is missing. Install it with brew install --cask blackhole-16ch, "
+            "then restart the Mac's sound service."))
+        self.assertNotIn("blackhole-2ch", text)
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.speaker.launched)
+        self.assertEqual(self.speaker.volume_calls, [])
+        self.assertEqual(self.service.device_posts, [])
+
+    def test_audible_keeps_the_old_speaker_mic_and_volume(self) -> None:
+        code = self._main(["--audible"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.say.spoken_devices, ["Mac mini Speakers", "Mac mini Speakers", "Mac mini Speakers"])
+        self.assertIsNone(self.speaker.launch_device)
+        self.assertEqual(self.service.device_posts[0], {"mic": MIC_ID, "app": livetest.BUNDLE})
+        self.assertEqual(self.speaker.changed, [0.85, 0.25])
+        self.assertIn("LIVE TEST PASS", self.out.getvalue())
+
+    def test_audible_flags_still_choose_mic_speakers_and_volume(self) -> None:
+        self.service.mic_list = [
+            {"id": MIC_ID, "name": "MX Brio"},
+            {"id": "desk-mic", "name": "Desk Mic"},
+        ]
+        code = self._main([
+            "--audible", "--speakers", "Desk Speakers", "--mic", "Desk Mic", "--volume", "0.4"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.say.spoken_devices, ["Desk Speakers", "Desk Speakers", "Desk Speakers"])
+        self.assertIsNone(self.speaker.launch_device)
+        self.assertEqual(self.service.device_posts[0], {"mic": "desk-mic", "app": livetest.BUNDLE})
+        self.assertEqual(self.speaker.changed, [0.4, 0.25])
+
+    def test_routing_flags_without_audible_stay_silent(self) -> None:
+        self.service.mic_list = [
+            {"id": "bh-2ch", "name": "BlackHole 2ch"},
+            {"id": MIC_ID, "name": "MX Brio"},
+        ]
+        code = self._main(["--speakers", "Mac mini Speakers", "--mic", "MX Brio", "--volume", "0.85"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.say.spoken_devices, ["BlackHole 2ch", "BlackHole 2ch", "BlackHole 2ch"])
+        self.assertEqual(self.speaker.launch_device, "BlackHole 16ch")
+        self.assertEqual(self.service.device_posts[0]["mic"], "bh-2ch")
+        self.assertEqual(self.speaker.volume_calls, [])

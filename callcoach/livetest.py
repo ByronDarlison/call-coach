@@ -1,8 +1,10 @@
 """call-coach live-test: a spoken invented call against the copy already running on this Mac.
 
-The command is only a client. It does not start a server. Questions go out through `say` on the named
-speakers, so the microphone hears them as You. Answers are files the speaker helper plays, so app
-capture hears them as Them. Tests replace the service, the helper and say; nothing here opens a port.
+The command is only a client. It does not start a server. With no options, questions go out through
+`say` on BlackHole 2ch, which is also the microphone, and the speaker helper plays answers into
+BlackHole 16ch. Speaker volume stays as it is. `--audible` uses the named speakers, the named
+microphone and the system default output, and it raises and restores that speaker volume. Tests
+replace the service, the helper and say; nothing here opens a port.
 """
 
 from __future__ import annotations
@@ -38,6 +40,15 @@ POLL = 0.5
 VOLUME_TOLERANCE = 0.02
 CALL_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 SPEAKER_LINE = re.compile(r"^\*\*(You|Them)\*\*")
+SILENT_DEVICE = "BlackHole 2ch"
+ANSWER_DEVICE = "BlackHole 16ch"
+AUDIBLE_SPEAKERS = "Mac mini Speakers"
+AUDIBLE_MIC = "MX Brio"
+AUDIBLE_VOLUME = 0.85
+INSTALL = {
+    SILENT_DEVICE: "brew install --cask blackhole-2ch",
+    ANSWER_DEVICE: "brew install --cask blackhole-16ch",
+}
 
 # Visible Ask next badges, the same words the page shows.
 HINTS = {
@@ -96,6 +107,13 @@ class ForeignCall(Exception):
 
 class SoundFailed(Exception):
     pass
+
+
+def missing_device_line(name: str) -> str | None:
+    install = INSTALL.get(name)
+    if install is None:
+        return None
+    return f"{name} is missing. Install it with {install}, then restart the Mac's sound service."
 
 
 def speakers_from(text: str) -> list[str]:
@@ -503,10 +521,12 @@ class Speaker:
         except ValueError:
             return None
 
-    def launch(self, folder: Path) -> None:
+    def launch(self, folder: Path, device: str | None = None) -> None:
+        command = [str(self.exe), "play", str(folder)]
+        if device:
+            command.append(device)
         self.proc = subprocess.Popen(
-            [str(self.exe), "play", str(folder)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def play(self, folder: Path, audio: Path) -> None:
         marker = folder / f"{time.time_ns()}.play"
@@ -528,18 +548,36 @@ class Speaker:
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="call-coach live-test")
-    parser.add_argument("--speakers", default="Mac mini Speakers")
-    parser.add_argument("--mic", default="MX Brio")
-    parser.add_argument("--volume", type=float, default=0.85)
+    parser.add_argument("--audible", action="store_true")
+    parser.add_argument("--speakers", default=None)
+    parser.add_argument("--mic", default=None)
+    parser.add_argument("--volume", type=float, default=None)
     parser.add_argument("--you-voice", default="Samantha")
     parser.add_argument("--them-voice", default="Alex")
     opts = parser.parse_args(argv)
-    if not math.isfinite(opts.volume) or not 0 <= opts.volume <= 1:
+    if opts.volume is not None and (not math.isfinite(opts.volume) or not 0 <= opts.volume <= 1):
         parser.error("volume must be from 0 to 1")
     for label, value in (("speakers", opts.speakers), ("mic", opts.mic),
                          ("you-voice", opts.you_voice), ("them-voice", opts.them_voice)):
+        if value is None:
+            continue
         if not str(value).strip() or any(ch in str(value) for ch in "\n\r"):
             parser.error(f"{label} needs a plain name")
+    if opts.audible:
+        if opts.speakers is None:
+            opts.speakers = AUDIBLE_SPEAKERS
+        if opts.mic is None:
+            opts.mic = AUDIBLE_MIC
+        if opts.volume is None:
+            opts.volume = AUDIBLE_VOLUME
+        opts.answer_device = None
+        opts.adjust_volume = True
+    else:
+        # An old argument list must not point the test at the room speakers.
+        opts.speakers = SILENT_DEVICE
+        opts.mic = SILENT_DEVICE
+        opts.answer_device = ANSWER_DEVICE
+        opts.adjust_volume = False
     return opts
 
 
@@ -683,9 +721,11 @@ class LiveRun:
             "mic": self.original["mic"], "app": self.original["app"]})
         if status != 200 or (isinstance(body, dict) and body.get("ok") is False):
             return False
-        got = self.speaker.volume(self.opts.speakers, self.original["volume"])
-        if got is None or abs(got - float(self.original["volume"])) > VOLUME_TOLERANCE:
-            return False
+        saved = self.original.get("volume")
+        if saved is not None:
+            got = self.speaker.volume(self.opts.speakers, saved)
+            if got is None or abs(got - float(saved)) > VOLUME_TOLERANCE:
+                return False
         status, devices = self.page("GET", "/api/devices")
         if status != 200 or not isinstance(devices, dict):
             return False
@@ -717,7 +757,7 @@ class LiveRun:
             return
         mic = pick_mic(devices.get("mics") or [], self.opts.mic)
         if not mic or not mic.get("id"):
-            self.refuse("The chosen microphone is not connected.")
+            self.refuse(missing_device_line(self.opts.mic) or "The chosen microphone is not connected.")
             return
         used = self.speaker.mic_in_use(self.opts.mic)
         if used == "yes":
@@ -731,18 +771,23 @@ class LiveRun:
             self.refuse("The test speaker is already running.")
             return
         if not self.say.available(self.opts.speakers):
-            self.refuse("The chosen speakers were not found.")
+            self.refuse(missing_device_line(self.opts.speakers) or "The chosen speakers were not found.")
             return
-        volume = self.speaker.volume(self.opts.speakers)
-        if volume is None:
-            self.refuse("The chosen speakers were not found.")
+        if self.opts.answer_device and not self.say.available(self.opts.answer_device):
+            self.refuse(missing_device_line(self.opts.answer_device) or "The chosen speakers were not found.")
             return
+        volume = None
+        if self.opts.adjust_volume:
+            volume = self.speaker.volume(self.opts.speakers)
+            if volume is None:
+                self.refuse("The chosen speakers were not found.")
+                return
         self.original = {"mic": devices.get("mic"), "app": devices.get("app"), "volume": volume}
         self.scratch = Path(tempfile.mkdtemp(prefix="call-coach-live-"))
         self.questions = self.scratch / "questions.md"
         self.questions.write_text(QUESTIONS, encoding="utf-8")
         try:
-            self.speaker.launch(self.scratch)
+            self.speaker.launch(self.scratch, self.opts.answer_device)
         except Exception:
             self.refuse("The test speaker could not be started.")
             return
@@ -758,10 +803,11 @@ class LiveRun:
         if status != 200 or (isinstance(body, dict) and body.get("ok") is False):
             self.reason = "the microphone or app choice could not be set"
             return
-        heard = self.speaker.volume(self.opts.speakers, self.opts.volume)
-        if heard is None or abs(heard - self.opts.volume) > VOLUME_TOLERANCE:
-            self.reason = "the speaker volume could not be set"
-            return
+        if self.opts.adjust_volume:
+            heard = self.speaker.volume(self.opts.speakers, self.opts.volume)
+            if heard is None or abs(heard - self.opts.volume) > VOLUME_TOLERANCE:
+                self.reason = "the speaker volume could not be set"
+                return
         for index, text in enumerate(ANSWERS, start=1):
             self.say.write(text, self.scratch / f"answer-{index}.aiff", self.opts.them_voice)
         try:
