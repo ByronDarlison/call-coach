@@ -258,13 +258,17 @@ class Health:
 
 
 class ScoringLimited(Exception):
-    """A Jev attempt ceiling was reached. Scoring stops. The call stays up. This is not a failed answer."""
+    """A Jev ceiling was reached before the post. The call stays up. This is not a failed answer.
+
+    kind "attempt" stops every Jev check. kind "contradiction" stops only contradiction checks.
+    """
 
     def __init__(self, kind: str, cap: int):
         self.kind = kind
         self.cap = int(cap)
         if kind == "contradiction":
-            text = f"Jev scoring has stopped: the {self.cap} contradiction-check limit was reached."
+            text = (f"Jev rechecks have stopped: the {self.cap} contradiction-check limit was reached. "
+                    "Scoring continues.")
         else:
             text = f"Jev scoring has stopped: the {self.cap} attempt limit was reached."
         super().__init__(text)

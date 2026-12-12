@@ -17,7 +17,7 @@ from pathlib import Path
 from starlette.requests import Request
 
 from callcoach import app, store
-from callcoach.jev import JevClient, ScoringLimited, thresholds
+from callcoach.jev import JevClient, LineCheck, ScoringLimited, thresholds
 from callcoach.questions import Question
 
 from .test_core import FakeJev, fresh_session, line
@@ -292,19 +292,73 @@ class CeilingTests(unittest.IsolatedAsyncioTestCase):
             await ask(client)
         self.assertEqual(client.client.posts, 200)
         await app.score_pass(now=100)
-        self.assertEqual(client.client.posts, 200)
+        self.assertEqual(client.stats.purpose_attempts.get("contradiction"), 200)
+        self.assertGreaterEqual(client.client.posts, 200)
         self.assertEqual(s.state, "listening")
-        self.assertIn("scoring has stopped", s.scoring_limit)
-        self.assertIn("200 contradiction-check limit", s.scoring_limit)
+        self.assertIsNone(s.scoring_limit)
+        self.assertIn("rechecks have stopped", s.recheck_limit)
+        self.assertIn("Scoring continues.", s.recheck_limit)
+        self.assertNotIn("scoring has stopped", s.recheck_limit)
         self.assertNotIn("answer_review_failed", app.cache)
         snap = s.snapshot(with_review=False)
-        self.assertIn("scoring has stopped", snap["scoring_limit"])
+        self.assertIsNone(snap["scoring_limit"])
+        self.assertIn("Scoring continues.", snap["recheck_limit"])
         app.set_state(s.questions[1].key, "answered", "you")
         self.assertTrue(s.questions[1].answered)
         self.assertEqual(s.state, "listening")
+        after = client.client.posts
         with self.assertRaises(ScoringLimited):
             await ask(client)
-        self.assertEqual(client.client.posts, 200)
+        self.assertEqual(client.client.posts, after)
+        self.assertEqual(client.stats.purpose_attempts.get("contradiction"), 200)
+
+    async def test_a_recheck_limit_still_matches_and_ticks_a_later_question(self):
+        s = fresh_session()
+        s.state = "listening"
+        s.lines = [line(0, "You", "When did the invented shop open?"),
+                   line(1, "Them", "It opened in an invented March."),
+                   line(2, "Them", "The opening was an invented April.")]
+        q = s.questions[0]
+        q.decide("answered", "jev", 0.9)
+        q.decision_lines = [1]
+        limits = thresholds()
+        limits["contradiction_ceiling"] = 1
+        client = self.open_client(limits)
+
+        async def match_later(text, context, group, parents, terms=None):
+            return LineCheck(is_question=0.99, match="3", match_score=0.99, match_margin=0.9,
+                             substantive=0.99, injection=0.0)
+
+        async def keep_scoring(lines, items, **kwargs):
+            return {item.key: (0.99, None) for item in items} | {f"{item.key}/scope": (0.99, None) for item in items}
+
+        client.check_interviewer_turn = match_later
+        client.score = keep_scoring
+        app.jev = client
+        await app.score_pass(now=10)
+        self.assertEqual(client.stats.purpose_attempts.get("contradiction"), 1)
+        self.assertEqual(client.client.posts, 1)
+        await app.score_pass(now=20)
+        self.assertEqual(client.stats.purpose_attempts.get("contradiction"), 1)
+        self.assertEqual(client.client.posts, 1)
+        self.assertIsNone(s.scoring_limit)
+        self.assertIn("Scoring continues.", s.recheck_limit)
+        self.assertNotIn("scoring has stopped", s.recheck_limit)
+        later = line(3, "You", "How many invented emails went out from the made up shop?", screened=False)
+        s.lines.append(later)
+        await app.review_line(later)
+        self.assertEqual(later.get("asked"), "3")
+        self.assertTrue(s.find("3").asked)
+        s.lines.append(line(4, "Them", "About forty invented emails went out."))
+        await app.score_pass(now=30)
+        self.assertEqual(client.stats.purpose_attempts.get("contradiction"), 1)
+        self.assertEqual(client.client.posts, 1)
+        self.assertTrue(s.find("3").answered)
+        self.assertEqual(s.find("3").decided_by, "jev")
+        snap = s.snapshot(with_review=False)
+        self.assertIn("Scoring continues.", snap["recheck_limit"])
+        self.assertNotIn("scoring has stopped", snap["recheck_limit"])
+        self.assertIsNone(snap["scoring_limit"])
 
 
 class StopStateTests(unittest.IsolatedAsyncioTestCase):

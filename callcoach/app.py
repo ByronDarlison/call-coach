@@ -158,7 +158,8 @@ class Session:
         self.scoring_index: dict = {}
         self.scoring_seq = 0
         self.partial_seq = 0  # partial text only; does not bump version or rebuild the snapshot
-        self.scoring_limit: str | None = None  # plain sentence once a Jev ceiling is reached
+        self.scoring_limit: str | None = None  # attempt ceiling: all Jev scoring has stopped
+        self.recheck_limit: str | None = None  # contradiction sub-limit: rechecks only; scoring continues
         self.stop_pass: str | None = None  # running, completed, failed, timed out, limit reached
 
     @property
@@ -458,6 +459,7 @@ class Session:
             "partial": self.partial,
             "clock": clock_view(),
             "scoring_limit": self.scoring_limit,
+            "recheck_limit": self.recheck_limit,
             "stop_pass": self.stop_pass,
         }
         if with_review:
@@ -484,8 +486,18 @@ class Session:
 session = Session()
 
 
+def note_recheck_limit(limited: ScoringLimited) -> bool:
+    """Remember the contradiction sub-limit. It does not stop matching, answers, or window scoring."""
+    if session.recheck_limit:
+        return False
+    session.recheck_limit = str(limited)
+    return True
+
+
 def note_scoring_limit(limited: ScoringLimited) -> bool:
-    """Remember the first ceiling. Later hits do not replace it and are not retried."""
+    """Remember a ceiling. A contradiction limit does not stop the other checks. The first sentence of each kind stays."""
+    if limited.kind == "contradiction":
+        return note_recheck_limit(limited)
     if session.scoring_limit:
         return False
     session.scoring_limit = str(limited)
@@ -1175,7 +1187,7 @@ def stretch_start(item: Item) -> int | None:
 async def reconsider_answers(max_items: int | None = 4) -> bool:
     """Bounded review of new speech after automatic ticks, including when no questions remain open."""
     check = getattr(jev, "contradiction", None)
-    if check is None:
+    if check is None or session.recheck_limit:
         return False
     cache.pop("answer_review_blocked", None)
     seen = cache.setdefault("answer_reviews", {})
@@ -1213,7 +1225,13 @@ async def reconsider_answers(max_items: int | None = 4) -> bool:
         call, generation = session.call_id, scoring_generation
         key = (item.key, tuple(item.decision_lines))
         accepted = [l for l in session.lines if l["id"] in item.decision_lines and usable(l)]
-        result = await check(item, accepted, later)
+        try:
+            result = await check(item, accepted, later)
+        except ScoringLimited as limited:
+            if limited.kind == "contradiction":
+                note_recheck_limit(limited)
+                return False  # stop sending contradictions; do not retry and do not spin
+            raise
         score = result.get("score") if isinstance(result, dict) else result
         correction = result.get("line_id") if isinstance(result, dict) else None
         if call != session.call_id or generation != scoring_generation:
@@ -1246,19 +1264,25 @@ async def reconsider_answers(max_items: int | None = 4) -> bool:
 async def score_pass(now: float | None = None) -> bool:
     """One scoring pass. Returns True when a tick or the next pick changed.
 
-    A reached attempt ceiling stops the pass, leaves the call up, and is not retried."""
+    The attempt ceiling stops the pass and leaves the call up. The contradiction sub-limit stops only
+    rechecks; matching, answers, and window scoring in this pass continue."""
     if session.scoring_limit:
         return False
     global _line_index
     _line_index = transcript_by_id()
+    before_recheck = session.recheck_limit
+    changed = False
     try:
-        return await _score_pass_body(now)
+        changed = await _score_pass_body(now)
     except ScoringLimited as limited:
         if note_scoring_limit(limited):
             await session.bump()
         return False
     finally:
         _line_index = None
+    if session.recheck_limit != before_recheck:
+        await session.bump()
+    return changed
 
 
 async def _score_pass_body(now: float | None = None) -> bool:
@@ -2127,8 +2151,8 @@ async def _finish_cancelled(pending) -> None:
 
 
 async def final_scores(timeout: float | None = None) -> str | None:
-    """Run the Stop pass. A real timeout says timed out. A ceiling says the limit was reached.
-    Scores that came back before a timeout are kept. A ceiling is not retried."""
+    """Run the Stop pass. A real timeout says timed out. The attempt ceiling says the limit was reached.
+    A contradiction sub-limit does not. Scores that came back before a timeout are kept. A ceiling is not retried."""
     if session.scoring_limit:
         session.stop_pass = "limit reached"
         return session.scoring_limit
@@ -2143,6 +2167,8 @@ async def final_scores(timeout: float | None = None) -> str | None:
         return "The last Jev check at Stop timed out."
     except ScoringLimited as limited:
         note_scoring_limit(limited)
+        if limited.kind == "contradiction":
+            return None
         session.stop_pass = "limit reached"
         return str(limited)
     if session.stop_pass in (None, "running"):
@@ -2156,7 +2182,8 @@ async def final_scores(timeout: float | None = None) -> str | None:
 
 
 async def _final_scores_body() -> str | None:
-    """Revisit every open item. The caller owns the clock. A ceiling stops the walk and is not a failure."""
+    """Revisit every open item. The caller owns the clock. The attempt ceiling stops the walk and is not a failure.
+    The contradiction sub-limit stops only the rechecks, then the final answer pass still runs."""
     if session.scoring_limit:
         session.stop_pass = "limit reached"
         return session.scoring_limit
@@ -2167,6 +2194,9 @@ async def _final_scores_body() -> str | None:
         try:
             changed = await reconsider_answers(max_items=None)
         except ScoringLimited as limited:
+            if limited.kind == "contradiction":
+                note_recheck_limit(limited)
+                break  # rechecks stop; the final answer pass still runs
             note_scoring_limit(limited)
             session.stop_pass = "limit reached"
             return str(limited)
@@ -2284,7 +2314,8 @@ async def _final_scores_body() -> str | None:
         pending = [task for task in tasks_ if not task.done()]
         if limited_exc is not None:
             note_scoring_limit(limited_exc)
-            session.stop_pass = "limit reached"
+            if limited_exc.kind != "contradiction":
+                session.stop_pass = "limit reached"
         elif pending:
             session.stop_pass = "timed out"
         for task in pending:
@@ -2379,6 +2410,7 @@ def reset_call() -> None:
     session.closing_nudged, session.shown_minute = False, None
     session.screen_notified = set()
     session.scoring_limit = None
+    session.recheck_limit = None
     session.stop_pass = None
     session.partial_seq = 0
     session.reminders, session.focus = [], None
@@ -2485,6 +2517,7 @@ def begin_call() -> None:
     session.preparation, session.closeout_problem = None, None
     publish_focus(freeze=True, preparation=preparation)
     session.scoring_limit = None
+    session.recheck_limit = None
     session.stop_pass = None
     session.partial_seq = 0
     session.started = datetime.now()
@@ -2615,16 +2648,18 @@ async def _stop() -> None:
                         session.problems.append(problem)
                 except ScoringLimited as limited:
                     note_scoring_limit(limited)
-                    session.stop_pass = "limit reached"
-                    session.problems.append(str(limited))
+                    if limited.kind != "contradiction":
+                        session.stop_pass = "limit reached"
+                        session.problems.append(str(limited))
                 except Exception as exc:
                     session.stop_pass = "failed"
                     session.problems.append(f"Final Jev check failed: {type(exc).__name__}: {exc}")
                 session.usage = jev.usage()
         except ScoringLimited as limited:
             note_scoring_limit(limited)
-            session.stop_pass = "limit reached"
-            session.problems.append(str(limited))
+            if limited.kind != "contradiction":
+                session.stop_pass = "limit reached"
+                session.problems.append(str(limited))
         except Exception as exc:
             session.stop_pass = "failed"
             session.problems.append(f"Stop hit a problem: {exc}")

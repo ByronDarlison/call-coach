@@ -738,6 +738,7 @@ function renderHeader(s) {
   if (s.sends_text_to) extra.push(`Text checked by ${s.sends_text_to}`);
   if (live) extra.push("Use headphones.");
   if (s.running && stopHint) extra.push("Sounds like you are wrapping up. Call Coach will not stop by itself.");
+  if (s.recheck_limit) extra.push(s.recheck_limit);
   if (s.scoring_limit) extra.push(s.scoring_limit);
   if (s.stop_pass === "completed") extra.push("Stop pass completed.");
   else if (s.stop_pass === "failed") extra.push("Stop pass failed.");

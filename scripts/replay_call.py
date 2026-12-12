@@ -652,7 +652,8 @@ async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
             await app.final_scores(app.FINAL_SECONDS)
         except ScoringLimited as limited:
             app.note_scoring_limit(limited)
-            app.session.stop_pass = "limit reached"
+            if limited.kind != "contradiction":
+                app.session.stop_pass = "limit reached"
     finally:
         jevmod.trace = None
     return {"generic": generic, "closing_before": closing_before, "settings_loaded": loaded}
