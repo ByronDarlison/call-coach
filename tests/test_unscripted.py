@@ -673,16 +673,18 @@ class OracleTests(unittest.TestCase):
         q = self._item()
         entry = _support(q, 0, [12], 0.80, 0.10, None)
         real = app.event_by_id(entry)
+        self.assertEqual(real.scope, 0.10)
+        _tick(q, [entry])
         app.session.scoring_index[entry] = app.ScoringEvent(
             id=real.id, key=real.key, phase=real.phase, window=real.window,
             raw_start=real.raw_start, raw_end=real.raw_end, revision=real.revision,
             lines=real.lines, score=real.score, scope=0.90, part0=real.part0, offer_only=False)
-        self.assertEqual(app.event_by_id(entry).scope, 0.10)
+        self.assertIsNone(app.event_by_id(entry))
         self.assertEqual(app.session.scoring_events[0].scope, 0.10)
-        _tick(q, [entry])
         tally = app.off_topic_tally([q])
         self.assertGreaterEqual(tally["tick_inconsistent"], 1)
-        self.assertGreaterEqual(tally["tick_low_scope"], 1)
+        self.assertEqual(tally["tick_low_scope"], 0)
+        self.assertGreaterEqual(tally["tick_missing_field"], 1)
         self.assertFalse(all(v == 0 for v in tally.values()))
 
     def test_open_window_spanning_71_lines_is_rejected(self):

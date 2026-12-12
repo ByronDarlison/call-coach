@@ -83,6 +83,8 @@ class OwnerCloseoutTests(unittest.IsolatedAsyncioTestCase):
 
     async def save_review(self, call_id):
         await self.good("stop")
+        if app.stop_task is not None:
+            await app.stop_task
         self.assertEqual(app.session.state, "saved")
         return await self.good("actions/review", call_id=call_id)
 

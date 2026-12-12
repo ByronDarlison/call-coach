@@ -46,6 +46,8 @@ DEFAULTS = {
     "follow_up": 0.85,  # replay of a real call: substantive answers score 0.67 to 0.94, so the bar is high
     "wrap_up": 0.8,  # tested: "That is all my questions" 0.94, a polite "thanks" mid-call 0.37
     "injection": 0.8,
+    "attempt_ceiling": 1500,  # every Jev attempt on this call, including retries
+    "contradiction_ceiling": 200,  # contradiction attempts; also counted in attempt_ceiling
 }
 EVIDENCE_CHAR_LIMIT = 12000
 STATE_HEAD_CHARS = 3000  # when trimming, keep the start (the question) as well as the latest turns
@@ -255,6 +257,19 @@ class Health:
     last_latency_ms: int | None = None
 
 
+class ScoringLimited(Exception):
+    """A Jev attempt ceiling was reached. Scoring stops. The call stays up. This is not a failed answer."""
+
+    def __init__(self, kind: str, cap: int):
+        self.kind = kind
+        self.cap = int(cap)
+        if kind == "contradiction":
+            text = f"Jev scoring has stopped: the {self.cap} contradiction-check limit was reached."
+        else:
+            text = f"Jev scoring has stopped: the {self.cap} attempt limit was reached."
+        super().__init__(text)
+
+
 @dataclass
 class Usage:
     attempts: int = 0  # every HTTP request, retries included
@@ -264,6 +279,7 @@ class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
     by_purpose: dict = field(default_factory=dict)
+    purpose_attempts: dict = field(default_factory=dict)  # attempts per purpose, retries included
 
 
 class JevClient:
@@ -322,8 +338,10 @@ class JevClient:
             self._failed(ValueError(f"request too large for the broker ({size})"))
             return None
         for attempt in range(2):
+            self._refuse_if_limited(purpose)
             started = time.monotonic()
             self.stats.attempts += 1
+            self.stats.purpose_attempts[purpose] = int(self.stats.purpose_attempts.get(purpose, 0)) + 1
             receipt, data = False, None
             try:
                 try:
@@ -375,6 +393,18 @@ class JevClient:
         self._failed(RuntimeError("Jev did not answer"))
         return None
 
+    def _refuse_if_limited(self, purpose: str) -> None:
+        """Stop before the post. A retry counts. Hitting a ceiling is not a failure and is not retried."""
+        caps = self.limits or DEFAULTS
+        attempt_cap = int(caps.get("attempt_ceiling", DEFAULTS["attempt_ceiling"]))
+        if self.stats.attempts >= attempt_cap:
+            raise ScoringLimited("attempt", attempt_cap)
+        if purpose == "contradiction":
+            sub = int(caps.get("contradiction_ceiling", DEFAULTS["contradiction_ceiling"]))
+            used = int(self.stats.purpose_attempts.get("contradiction", 0))
+            if used >= sub:
+                raise ScoringLimited("contradiction", sub)
+
     def _count(self, purpose: str, tokens: int, out_tokens: int) -> None:
         s = self.stats
         s.input_tokens += tokens
@@ -422,7 +452,9 @@ class JevClient:
         out: dict[str, tuple[float | None, float | None]] = {}
         answers: dict = {}
         for batch in self._batches(items, state, with_fit, only, any_ask):
-            answers.update(await self._ask(purpose, state, batch) or {})  # a failed batch leaves its keys unknown
+            got = await self._ask(purpose, state, batch)  # a ceiling raises; a failed batch leaves its keys unknown
+            if got:
+                answers.update(got)
         for item in items:
             slug = item.key.replace(".", "-")
             scope = _prob((answers.get(f"v{slug}") or {}).get("noul"))

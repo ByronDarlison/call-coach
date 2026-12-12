@@ -25,7 +25,6 @@ import asyncio
 import hashlib
 import math
 import json
-import math
 import os
 import re
 import signal
@@ -45,7 +44,8 @@ from . import closeout, focus, security, store
 from .audio import Pipeline, Segment
 from .review import DATE, answer_review, date_reviews, date_value, plan_review, plan_review_dates
 from . import jev as _jev
-from .jev import (MAX_CRITERIA, JevClient, answers_by_name, any_key, apply_final_scores, apply_scores, part_key,
+from .jev import (MAX_CRITERIA, JevClient, ScoringLimited, answers_by_name, any_key, apply_final_scores,
+                  apply_scores, part_key,
                   score_names, scored_parts, scores_from_names, note_returned,
                   note_window_revision, offer_late, offer_scope_blocked, scope_blocked_ready, clear_scope_blocked,
                   thresholds, turns_json, by_hand, JEV_DECIDERS)
@@ -157,6 +157,9 @@ class Session:
         self.scoring_events: list = []  # append-only; numbers and ids, never edited during a call
         self.scoring_index: dict = {}
         self.scoring_seq = 0
+        self.partial_seq = 0  # partial text only; does not bump version or rebuild the snapshot
+        self.scoring_limit: str | None = None  # plain sentence once a Jev ceiling is reached
+        self.stop_pass: str | None = None  # running, completed, failed, timed out, limit reached
 
     @property
     def running(self) -> bool:
@@ -174,9 +177,12 @@ class Session:
     def say(self, text: str, severity: str = "info") -> None:
         self.status, self.severity = text, severity
 
-    async def bump(self) -> None:
+    async def bump(self, *, partial: bool = False) -> None:
         async with self.changed:
-            self.version += 1
+            if partial:
+                self.partial_seq += 1
+            else:
+                self.version += 1
             self.changed.notify_all()
 
     def touch(self, line: dict) -> None:
@@ -451,6 +457,8 @@ class Session:
             "audio_source": load_settings().get("app"),
             "partial": self.partial,
             "clock": clock_view(),
+            "scoring_limit": self.scoring_limit,
+            "stop_pass": self.stop_pass,
         }
         if with_review:
             snap["date_reviews"] = date_reviews(review_lines, self.started.year) if self.started else []
@@ -464,8 +472,8 @@ class Session:
         return {
             "call_id": self.call_id, "title": self.title, "questions_path": str(self.questions_path),
             "started": self.started.isoformat() if self.started else None, "state": self.state,
-            "questions": [dict(q.record(), followups=[f.record() for f in q.followups]) for q in self.questions],
-            "loose": [f.record() for f in self.loose], "lines": self.lines, "names": self.names,
+            "questions": [dict(saved_item(q), followups=[saved_item(f) for f in q.followups]) for q in self.questions],
+            "loose": [saved_item(f) for f in self.loose], "lines": self.lines, "names": self.names,
             "asked_events": [e.__dict__ for e in sorted(self.asked)],
             "usage": jev.usage() if jev else self.usage, "problems": self.problems,
             "thresholds": limits, "saved_at": datetime.now().isoformat(timespec="seconds"),
@@ -474,6 +482,16 @@ class Session:
 
 
 session = Session()
+
+
+def note_scoring_limit(limited: ScoringLimited) -> bool:
+    """Remember the first ceiling. Later hits do not replace it and are not retried."""
+    if session.scoring_limit:
+        return False
+    session.scoring_limit = str(limited)
+    return True
+
+
 config: dict = {}
 limits: dict = thresholds()
 pipeline: Pipeline | None = None
@@ -587,7 +605,7 @@ async def on_segment(seg: Segment, call_id: str | None = None) -> None:
         return
     if not seg.final:
         session.partial[seg.speaker] = apply_names(seg.text)
-        await session.bump()
+        await session.bump(partial=True)
         return
     session.held.append((seg, time.monotonic()))
     await release_held()
@@ -718,6 +736,9 @@ async def _review_later(line: dict, now: bool) -> None:
         line.pop("review_failed", None)
         try:
             await review_line(line)
+        except ScoringLimited as limited:
+            note_scoring_limit(limited)
+            break
         except Exception as exc:  # a missed check must never hold up the transcript
             line["review_failed"] = str(exc)[:200]
         if not line.get("review_failed") or not session.running or attempt == REVIEW_ATTEMPTS - 1:
@@ -879,11 +900,15 @@ async def review_line(line: dict) -> None:
     that was sent: if the turn changed meanwhile (more speech, a name correction), it is dropped and the
     newer review decides."""
     line["screened"] = False
-    if not jev or line.get("failed"):
+    if not jev or line.get("failed") or session.scoring_limit:
         return
     sent = line["text"]
-    check = await (classify_interviewer(line) if line["speaker"] == "You" else
-                   jev.check_answer_turn(previous_question(line), sent, session.terms))
+    try:
+        check = await (classify_interviewer(line) if line["speaker"] == "You" else
+                       jev.check_answer_turn(previous_question(line), sent, session.terms))
+    except ScoringLimited as limited:
+        note_scoring_limit(limited)
+        return
     if line["text"] != sent:
         return
     apply_review(line, check)
@@ -1221,14 +1246,36 @@ async def reconsider_answers(max_items: int | None = 4) -> bool:
 async def score_pass(now: float | None = None) -> bool:
     """One scoring pass. Returns True when a tick or the next pick changed.
 
+    A reached attempt ceiling stops the pass, leaves the call up, and is not retried."""
+    if session.scoring_limit:
+        return False
+    global _line_index
+    _line_index = transcript_by_id()
+    try:
+        return await _score_pass_body(now)
+    except ScoringLimited as limited:
+        if note_scoring_limit(limited):
+            await session.bump()
+        return False
+    finally:
+        _line_index = None
+
+
+async def _score_pass_body(now: float | None = None) -> bool:
+    """One scoring pass. Returns True when a tick or the next pick changed.
+
     Requests fill the gaps in the answer cache (only the scoring names still missing for each evidence).
     Answers are applied as soon as they can count: cached ones before any request, each response as soon as
     it is back (if the evidence it was sent for is unchanged and the cache was not cleared meanwhile), and
     the whole cache again at the end, for the evidence as it is then. Applying the same answers again adds
-    no pass: passes count once per evidence revision, for the whole question and for each of its lines."""
+    no pass: passes count once per evidence revision, for the whole question and for each of its lines.
+    The line map is built once per synchronous section, not once per scoring event."""
+    global _line_index
     session.refresh_stretches()
+    _line_index = transcript_by_id()
     before = session.next_item()[0]
     changed = await reconsider_answers()
+    _line_index = transcript_by_id()
     if not open_items() or not session.lines:
         return changed
     now = time.monotonic() if now is None else now
@@ -1241,6 +1288,7 @@ async def score_pass(now: float | None = None) -> bool:
         cache.setdefault("window_items", {}).setdefault(window_rev, set()).update(i.key for i in unasked)
         lo, hi = window[0]["id"], window[-1]["id"] + 1
         kept = await fetch(window_rev, window, unasked, True, "answers")
+        _line_index = transcript_by_id()
         if session.call_id != call:
             return False
         # Later speech does not matter: only the lines that were sent must be unchanged.
@@ -1255,6 +1303,7 @@ async def score_pass(now: float | None = None) -> bool:
     due.sort(key=lambda g: tried.get(g[0], -1e9))
     for rev, (lines, items, indexes) in due[:STRETCH_GROUPS_PER_PASS]:
         kept = await fetch(rev, lines, items, False, "stretch", now)
+        _line_index = transcript_by_id()
         if session.call_id != call:
             return False
         if kept:  # apply now, before the next wait can change this evidence again
@@ -1264,6 +1313,7 @@ async def score_pass(now: float | None = None) -> bool:
         for item in items:
             note_window_check(item, rev, indexes.get(item.key))
     changed |= await score_outside(now, call)
+    _line_index = transcript_by_id()
     changed |= apply_cached()
     changed |= offer_once_heard()
     # Keep the answers for the evidence in use now and for the most recent other evidence (a window can close
@@ -1462,9 +1512,26 @@ class ScoringEvent:
     offer_only: bool = False
 
 
+_line_index: dict | None = None
+
+
+def transcript_by_id() -> dict:
+    """Line id to the live line. Built once per synchronous section of a scoring pass."""
+    return {line["id"]: line for line in session.lines if isinstance(line.get("id"), int)}
+
+
+def current_line_index() -> dict:
+    return _line_index if _line_index is not None else transcript_by_id()
+
+
 def event_by_id(event_id: int) -> ScoringEvent | None:
-    """The one append-only log. An index, cache or copy is never the source."""
+    """The scoring index, only when that object is the single log entry for this id.
+
+    A duplicate id, a non-event, or an index that points at a different object is rejected."""
     if isinstance(event_id, bool) or not isinstance(event_id, int):
+        return None
+    indexed = _indexed_event(event_id)
+    if indexed is None or indexed.id != event_id:
         return None
     found = None
     for event in getattr(session, "scoring_events", []) or []:
@@ -1472,7 +1539,9 @@ def event_by_id(event_id: int) -> ScoringEvent | None:
             if found is not None:
                 return None
             found = event
-    return found
+    if found is indexed:
+        return indexed
+    return None
 
 
 def _indexed_event(event_id: int) -> ScoringEvent | None:
@@ -1538,7 +1607,7 @@ def append_scoring_event(item: Item, phase: str, window, revision: str, lines, s
 
 def log_scoring_event(item: Item, phase: str, window, lines, score, scope, part0) -> int:
     """Record a reply. The revision is the revision of these line ids, computed now and stored with them."""
-    by_id = {line["id"]: line for line in session.lines if isinstance(line.get("id"), int)}
+    by_id = current_line_index()
     ordered = [by_id[n] for n in lines if isinstance(n, int) and not isinstance(n, bool) and n in by_id]
     return append_scoring_event(item, phase, window, revision(ordered), lines, score, scope, part0)
 
@@ -1553,7 +1622,7 @@ def _event_agrees(event: ScoringEvent) -> bool:
     """The revision and the line ids were recorded together: the revision is these lines, in this order."""
     if not event.lines:
         return event.revision == ""
-    by_id = {line["id"]: line for line in session.lines if isinstance(line.get("id"), int)}
+    by_id = current_line_index()
     if any(n not in by_id for n in event.lines):
         return False
     return revision([by_id[n] for n in event.lines]) == event.revision
@@ -1668,7 +1737,7 @@ def hear_reply(item: Item, phase: str, lines, score, scope, part0) -> int | None
         session.scoring_events = []
         session.scoring_index = {}
         session.scoring_seq = 0
-    by_id = {line["id"]: line for line in session.lines if isinstance(line.get("id"), int)}
+    by_id = current_line_index()
     if any(n not in by_id for n in ids):
         return None
     rev = revision([by_id[n] for n in ids])
@@ -1710,7 +1779,7 @@ def event_bars_and_bounds(item: Item, event: ScoringEvent) -> bool:
 
 def _event_lines_live(event: ScoringEvent, dead_id: int | None = None) -> bool:
     """False once a scored line is failed, suspect, missing, rewritten, or just invalidated."""
-    by_id = {line["id"]: line for line in session.lines if isinstance(line.get("id"), int)}
+    by_id = current_line_index()
     for n in event.lines:
         if dead_id is not None and n == dead_id:
             return False
@@ -1911,6 +1980,7 @@ def apply_outside(rev: str, lines: list[dict], items: list[Item]) -> bool:
 
 async def score_outside(now: float, call: str) -> bool:
     """One bounded check of lines past a window cap, on the same cadence as the other scoring groups."""
+    global _line_index
     tried: dict = cache.setdefault("tried", {})
     due = [(rev, group) for rev, group in live_outside_groups(open_items()).items()
            if missing(rev, group[1], False) and now - tried.get(rev, -1e9) >= WINDOW_EVERY]
@@ -1918,6 +1988,7 @@ async def score_outside(now: float, call: str) -> bool:
     changed = False
     for rev, (lines, items) in due[:1]:
         kept = await fetch(rev, lines, items, False, "stretch", now)
+        _line_index = transcript_by_id()
         if session.call_id != call:
             return False
         if kept:
@@ -1961,6 +2032,9 @@ async def jev_loop() -> None:
             continue
         try:
             if await score_pass():
+                await session.bump()
+        except ScoringLimited as limited:
+            if note_scoring_limit(limited):
                 await session.bump()
         except Exception as exc:  # keep the call going; show the problem on the page
             session.health["jev"] = {"state": "degraded", "message": f"Jev scoring error: {exc}"}
@@ -2048,34 +2122,58 @@ def chunks(lines: list[dict], limit: int = 11000) -> list[list[dict]]:
     return out + ([current] if current else [])
 
 
-async def final_scores(timeout: float | None = None) -> str | None:
-    """At Stop, revisit every open item: asked ones against their whole stretch, and listed questions and
-    unasked items against the whole call too, since an answer often comes before the question is asked
-    (or after the interviewer has moved on, or under another question). Both are read in overlapping chunks,
-    a few requests at a time. The parts of a multipart question can be completed across chunks.
-    A reply to only one of its asks is partial evidence.
+async def _finish_cancelled(pending) -> None:
+    await asyncio.gather(*pending, return_exceptions=True)
 
-    Whatever came back is applied even when the pass is cut short by the timeout or by failed requests.
-    Returns None when every check got an answer, else a sentence for the call's problems."""
-    started = time.monotonic()
-    # The contradiction check gets at most a third of the time, and the end-of-call pass always runs after
-    # it: on a two-hour call the check alone used the whole limit and the pass never ran (call-coach#14).
-    review_problem = None
+
+async def final_scores(timeout: float | None = None) -> str | None:
+    """Run the Stop pass. A real timeout says timed out. A ceiling says the limit was reached.
+    Scores that came back before a timeout are kept. A ceiling is not retried."""
+    if session.scoring_limit:
+        session.stop_pass = "limit reached"
+        return session.scoring_limit
     try:
-        async def drain_reviews():
-            cache.pop("answer_review_failed", None)
-            while True:
-                before = dict(cache.get("answer_reviews", {}))
-                changed = await reconsider_answers(max_items=None)
-                if not changed and before == cache.get("answer_reviews", {}):
-                    break
-        await asyncio.wait_for(drain_reviews(), timeout=None if timeout is None else timeout * REVIEW_SHARE)
-        if cache.get("answer_review_failed") or cache.get("answer_review_blocked"):
-            review_problem = "The last contradiction check at Stop was incomplete; review automatic ticks by hand."
+        if timeout is None:
+            result = await _final_scores_body()
+        else:
+            result = await asyncio.wait_for(_final_scores_body(), timeout)
     except asyncio.TimeoutError:
+        if session.stop_pass in (None, "running"):
+            session.stop_pass = "timed out"
+        return "The last Jev check at Stop timed out."
+    except ScoringLimited as limited:
+        note_scoring_limit(limited)
+        session.stop_pass = "limit reached"
+        return str(limited)
+    if session.stop_pass in (None, "running"):
+        if session.scoring_limit:
+            session.stop_pass = "limit reached"
+        elif isinstance(result, str) and "timed out" in result:
+            session.stop_pass = "timed out"
+        else:
+            session.stop_pass = "completed"
+    return result
+
+
+async def _final_scores_body() -> str | None:
+    """Revisit every open item. The caller owns the clock. A ceiling stops the walk and is not a failure."""
+    if session.scoring_limit:
+        session.stop_pass = "limit reached"
+        return session.scoring_limit
+    review_problem = None
+    cache.pop("answer_review_failed", None)
+    while True:
+        before = dict(cache.get("answer_reviews", {}))
+        try:
+            changed = await reconsider_answers(max_items=None)
+        except ScoringLimited as limited:
+            note_scoring_limit(limited)
+            session.stop_pass = "limit reached"
+            return str(limited)
+        if not changed and before == cache.get("answer_reviews", {}):
+            break
+    if cache.get("answer_review_failed") or cache.get("answer_review_blocked"):
         review_problem = "The last contradiction check at Stop was incomplete; review automatic ticks by hand."
-    if timeout is not None:
-        timeout = max(0.0, timeout - (time.monotonic() - started))
     session.refresh_stretches()
     open_ = [i for i in session.items() if i.status == "open" and not i.manual]
     best: dict[str, tuple[float | None, None]] = {}
@@ -2168,20 +2266,31 @@ async def final_scores(timeout: float | None = None) -> str | None:
                 support[item.key] = log_scoring_event(item, "stop", idx, kept, answered, scope, None)
 
     tasks_ = [asyncio.create_task(run(*job)) for job in jobs]
-    late: set = set()
+    limited_exc = None
+    abort = None
     try:
         if tasks_:
-            _, late = await asyncio.wait(tasks_, timeout=timeout)
-    finally:  # cut short (a timeout, or Stop itself cancelled): stop what is left, keep what came back
-        abort = None
+            await asyncio.wait(tasks_)
+    finally:
+        # Name the state before cancelling anything still running, then keep scores already in hand.
+        # Apply them before the next await: a cancelled pass must not lose that work.
         for task in tasks_:
             if task.done() and not task.cancelled():
                 exc = task.exception()
-                if exc is not None and type(exc).__name__ == "ReplayAbort":
+                if isinstance(exc, ScoringLimited):
+                    limited_exc = exc
+                elif exc is not None and type(exc).__name__ == "ReplayAbort":
                     abort = exc
-        for t in tasks_:
-            t.cancel()
-        await asyncio.gather(*tasks_, return_exceptions=True)
+        pending = [task for task in tasks_ if not task.done()]
+        if limited_exc is not None:
+            note_scoring_limit(limited_exc)
+            session.stop_pass = "limit reached"
+        elif pending:
+            session.stop_pass = "timed out"
+        for task in pending:
+            task.cancel()
+        if pending:
+            asyncio.create_task(_finish_cancelled(list(pending)))
         if abort is not None:
             raise abort
         apply_final_scores(open_, best, limits, source, inside, support)
@@ -2199,9 +2308,11 @@ async def final_scores(timeout: float | None = None) -> str | None:
             elif item.partial_at_stop:
                 item.decision_lines = source.get(any_key(item.key), [])
         offer_once_heard()
+    if limited_exc is not None:
+        return str(limited_exc)
     problems = []
-    if late:
-        problems.append(f"the time limit cut off {len(late)} of {len(jobs)} checks")
+    if session.stop_pass == "timed out":
+        problems.append("timed out")
     if unanswered:
         problems.append(f"Jev gave no answer to {unanswered} of {len(jobs)} checks")
     if problems:
@@ -2267,6 +2378,9 @@ def reset_call() -> None:
     session.loose_issued, session.updates = 0, []
     session.closing_nudged, session.shown_minute = False, None
     session.screen_notified = set()
+    session.scoring_limit = None
+    session.stop_pass = None
+    session.partial_seq = 0
     session.reminders, session.focus = [], None
     session.focus_frozen, session.focus_no_client = False, False
     session.state, session.reviewing_saved = "idle", False
@@ -2370,6 +2484,9 @@ def begin_call() -> None:
     session.action_context = preparation if preparation is not None else closeout.new_context()
     session.preparation, session.closeout_problem = None, None
     publish_focus(freeze=True, preparation=preparation)
+    session.scoring_limit = None
+    session.stop_pass = None
+    session.partial_seq = 0
     session.started = datetime.now()
     session.call_id = store.new_call_id(session.started)
     session.state = "starting"
@@ -2432,15 +2549,26 @@ def start_loops() -> None:
     tasks["release"] = asyncio.create_task(release_loop())
 
 
-async def stop_session(reason: str = "stopped") -> None:
-    """Stop and save. Runs as its own task, so a dropped request or a shutdown cannot cut it short;
-    concurrent calls wait for the same stop."""
+async def request_stop() -> None:
+    """Show Stopping and run the last pass in the background. Returns while that pass is still running."""
     global stop_task
-    if stop_task is None or stop_task.done():
-        if not (session.running or session.state == "save_failed"):
-            return
-        stop_task = asyncio.create_task(_stop())
-    await asyncio.shield(stop_task)
+    if stop_task is not None and not stop_task.done():
+        return
+    if not (session.running or session.state == "save_failed"):
+        return
+    if session.state != "save_failed":
+        session.state = "stopping"
+        session.stop_pass = "running"
+        session.say("Stopping: finishing the transcript and the last checks…")
+        await session.bump()
+    stop_task = asyncio.create_task(_stop())
+
+
+async def stop_session(reason: str = "stopped") -> None:
+    """Stop and save. The page returns at Stopping; shutdown and callers that need the saved call wait."""
+    await request_stop()
+    if stop_task is not None:
+        await asyncio.shield(stop_task)
 
 
 async def _stop() -> None:
@@ -2449,11 +2577,13 @@ async def _stop() -> None:
         if session.state == "save_failed":
             await save_call()
             return
-        if not session.running:
+        if session.state not in ("listening", "starting", "stopping"):
             return
-        session.state = "stopping"
-        session.say("Stopping: finishing the transcript and the last checks…")
-        await session.bump()
+        if session.state != "stopping":
+            session.state = "stopping"
+            session.stop_pass = "running"
+            session.say("Stopping: finishing the transcript and the last checks…")
+            await session.bump()
         try:
             for name in ("jev", "checkpoint", "release"):
                 task = tasks.pop(name, None)
@@ -2483,10 +2613,20 @@ async def _stop() -> None:
                     problem = await final_scores(FINAL_SECONDS)
                     if problem:
                         session.problems.append(problem)
+                except ScoringLimited as limited:
+                    note_scoring_limit(limited)
+                    session.stop_pass = "limit reached"
+                    session.problems.append(str(limited))
                 except Exception as exc:
+                    session.stop_pass = "failed"
                     session.problems.append(f"Final Jev check failed: {type(exc).__name__}: {exc}")
                 session.usage = jev.usage()
+        except ScoringLimited as limited:
+            note_scoring_limit(limited)
+            session.stop_pass = "limit reached"
+            session.problems.append(str(limited))
         except Exception as exc:
+            session.stop_pass = "failed"
             session.problems.append(f"Stop hit a problem: {exc}")
         finally:
             if jev:
@@ -2494,9 +2634,17 @@ async def _stop() -> None:
             pipeline = jev = None
             review_tasks.clear()
             session.partial = {}
+            if session.stop_pass in (None, "running"):
+                if session.scoring_limit:
+                    session.stop_pass = "limit reached"
+                else:
+                    session.stop_pass = "completed"
             await save_call()
             if session.state == "saved":
                 announce_incomplete_checks()
+                named = stop_pass_sentence()
+                if named and named not in (session.status or ""):
+                    session.say(f"{session.status} {named}".strip(), session.severity)
                 await session.bump()
 
 
@@ -2520,7 +2668,9 @@ async def save_call() -> None:
             raise
     except Exception as exc:
         session.state = "save_failed"
-        session.say(f"Could not save the call ({exc}). It is still here: press Stop to try again.", "error")
+        named = stop_pass_sentence()
+        session.say(f"Could not save the call ({exc}). It is still here: press Stop to try again."
+                    + (f" {named}" if named else ""), "error")
         await session.bump()
         return
     try:
@@ -2548,7 +2698,9 @@ async def save_call() -> None:
     except (OSError, ValueError, TypeError):
         session.closeout_problem = "The call saved. Open its review to try loading it again."
     extra = f" Note: {' '.join(session.problems)}" if session.problems else ""
-    session.say("Stopped. Results saved." + extra, "warn" if session.problems else "info")
+    named = stop_pass_sentence()
+    session.say("Stopped. Results saved." + (f" {named}" if named else "") + extra,
+                "warn" if session.problems else "info")
     await session.bump()
 
 
@@ -2571,9 +2723,63 @@ async def checkpoint() -> None:
     if not session.call_id:
         return
     try:
-        store.write_atomic(store.call_dir(session.call_id) / "state.json", json.dumps(session.record()))
+        payload = session.record()
+        payload["lines"] = [dict(line) for line in payload["lines"]]
+        path = store.call_dir(session.call_id) / "state.json"
+
+        def dump() -> None:
+            store.write_atomic(path, json.dumps(payload))
+
+        await asyncio.to_thread(dump)
     except OSError as exc:
         await on_health("storage", "degraded", f"Could not save a checkpoint: {exc}")
+
+
+def stop_pass_sentence() -> str:
+    labels = {
+        "completed": "Stop pass completed.",
+        "failed": "Stop pass failed.",
+        "timed out": "Stop pass timed out.",
+        "limit reached": "Stop pass limit reached.",
+    }
+    return labels.get(session.stop_pass or "", "")
+
+
+def resolvable_support(entries, events) -> list[int]:
+    """Integer ids that the saved record can resolve to exactly one scoring event.
+
+    The saved record does not carry the live log, so nothing resolves unless events are stored with it.
+    Bools, strings and other non-integers are ignored."""
+    if not isinstance(entries, list):
+        return []
+    counts: dict[int, int] = {}
+    if isinstance(events, list):
+        for event in events:
+            if isinstance(event, ScoringEvent):
+                event_id = event.id
+                key = event.key
+            elif isinstance(event, dict):
+                event_id = event.get("id")
+                key = event.get("key")
+            else:
+                continue
+            if isinstance(event_id, bool) or not isinstance(event_id, int) or not key:
+                continue
+            counts[event_id] = counts.get(event_id, 0) + 1
+    kept = []
+    for entry in entries:
+        if isinstance(entry, bool) or not isinstance(entry, int):
+            continue
+        if counts.get(entry) == 1:
+            kept.append(entry)
+    return kept
+
+
+def saved_item(item: Item) -> dict:
+    """A saved item. Support ids the record cannot resolve are dropped. The live item is left as it is."""
+    data = item.record()
+    data["decision_support"] = resolvable_support(data.get("decision_support"), None)
+    return data
 
 
 def item_from_record(record: dict, cls):
@@ -2581,6 +2787,8 @@ def item_from_record(record: dict, cls):
     record.pop("key", None)
     record.pop("windows", None)  # always recomputed from asked events, never trusted from a file
     followups = record.pop("followups", [])
+    record["decision_support"] = resolvable_support(record.get("decision_support"), record.get("scoring_events"))
+    record.pop("scoring_events", None)
     known = {f for f in cls.__dataclass_fields__}
     item = cls(**{k: v for k, v in record.items() if k in known})
     if isinstance(item, Question):
@@ -2735,31 +2943,73 @@ async def static(request: Request) -> Response:
 
 @mcp.custom_route("/events", methods=["GET"])
 async def events(request: Request) -> Response:
-    """Live updates: the full state once, then only what changed, plus a heartbeat every two seconds."""
+    """Live updates: a full snapshot when a line changes, partial text on its own, and a heartbeat
+    every two seconds. A due heartbeat is sent before a full snapshot starts, and is not held behind one."""
     async def stream():
-        sent_version, sent_call, sent_id = -1, None, None
-        while not await request.is_disconnected():
-            if session.version != sent_version or session is not sent_call:
-                snap = session.snapshot(with_transcript=False)
-                # /events is owner-browser only. Keep this out of the shared MCP snapshot.
-                snap["actions"] = browser_actions()
-                snap["focus"] = focus_event()
-                if session is not sent_call or session.call_id != sent_id:
-                    snap["reset"], snap["lines"] = True, session.lines
-                else:
-                    snap["lines"] = [l for l in session.lines if session.line_rev.get(l["id"], 0) > sent_version]
-                sent_version, sent_call, sent_id = session.version, session, session.call_id
-                payload = f"data: {json.dumps(snap)}\n\n"
+        sent_version, sent_partial, sent_call, sent_id = -1, -1, None, None
+        last_sent = time.monotonic()
+        building = None
+
+        def heartbeat() -> str:
+            return f"event: heartbeat\ndata: {json.dumps({'state': session.state})}\n\n"
+
+        async def build_full(sent_v, sent_c, sent_i):
+            target_version = session.version
+            target_partial = session.partial_seq
+            call, call_id = session, session.call_id
+            reset = call is not sent_c or call_id != sent_i
+            fn = session.snapshot
+            if asyncio.iscoroutinefunction(fn):
+                snap = await fn(with_transcript=False)
             else:
-                payload = None
-            if payload:
-                yield payload
-                continue
-            try:
-                async with session.changed:
-                    await asyncio.wait_for(session.changed.wait(), 2)
-            except asyncio.TimeoutError:
-                yield f"event: heartbeat\ndata: {json.dumps({'state': session.state})}\n\n"
+                await asyncio.sleep(0)
+                snap = fn(with_transcript=False)
+            snap["actions"] = browser_actions()
+            snap["focus"] = focus_event()
+            if reset:
+                snap["reset"], snap["lines"] = True, list(session.lines)
+            else:
+                snap["lines"] = [line for line in session.lines if session.line_rev.get(line["id"], 0) > sent_v]
+            return f"data: {json.dumps(snap)}\n\n", target_version, target_partial, call, call_id
+
+        try:
+            while not await request.is_disconnected():
+                if time.monotonic() - last_sent >= 2:
+                    yield heartbeat()
+                    last_sent = time.monotonic()
+                    continue
+                if building is not None:
+                    remaining = max(0.0, 2 - (time.monotonic() - last_sent))
+                    done, _pending = await asyncio.wait({building}, timeout=remaining)
+                    if building not in done:
+                        yield heartbeat()
+                        last_sent = time.monotonic()
+                        continue
+                    payload, sent_version, sent_partial, sent_call, sent_id = building.result()
+                    building = None
+                    yield payload
+                    last_sent = time.monotonic()
+                    continue
+                full = session.version != sent_version or session is not sent_call
+                if session.partial_seq != sent_partial and not full:
+                    payload = json.dumps({"partial": session.partial, "version": session.version})
+                    sent_partial = session.partial_seq
+                    yield f"event: partial\ndata: {payload}\n\n"
+                    last_sent = time.monotonic()
+                    continue
+                if full:
+                    building = asyncio.create_task(build_full(sent_version, sent_call, sent_id))
+                    continue
+                remaining = max(0.05, 2 - (time.monotonic() - last_sent))
+                try:
+                    async with session.changed:
+                        await asyncio.wait_for(session.changed.wait(), remaining)
+                except asyncio.TimeoutError:
+                    yield heartbeat()
+                    last_sent = time.monotonic()
+        finally:
+            if building is not None:
+                building.cancel()
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"cache-control": "no-store"})
 
 
@@ -3040,7 +3290,7 @@ async def api_start(request: Request) -> Response:
 
 @mcp.custom_route("/api/stop", methods=["POST"])
 async def api_stop(_: Request) -> Response:
-    return await _action(stop_session)
+    return await _action(request_stop)
 
 
 @mcp.custom_route("/api/set", methods=["POST"])

@@ -118,7 +118,8 @@ class StopPassTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(s.questions[0].partial)
         self.assertEqual(s.questions[1].status, "open")  # by hand, whatever the score
         self.assertEqual(s.questions[2].status, "open")
-        self.assertIn("time limit", problem)
+        self.assertIn("timed out", problem)
+        self.assertEqual(s.stop_pass, "timed out")
 
     async def test_checks_jev_did_not_answer_are_reported(self):
         self.call()
