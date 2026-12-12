@@ -154,6 +154,8 @@ After Stop saves the call, **Commitments to review** picks up supported commitme
 
 Client files live under `~/clients` by default. Set `CALL_COACH_CLIENTS_DIR` to a different local client folder if needed. Each eligible client uses an existing top-level Markdown file with an **Outstanding work** table. Client records and filing previews stay on this Mac. Inferences about the owner or a date can be corrected before approval.
 
+After Stop saves a call, **Score this call** lists each measure and target from the Patterns table in the coaching patterns file. Call Coach fills the counts it can make from the transcript and asks the installed `claude` command, model `claude-opus-5-5`, to draft the rest. Each filled value has a one-line reason. Edit any value, or mark it not counted. The score out of 10 updates as you edit. Nothing is written until **Approve score**. Approval adds one column to that client's `coaching-scorecard.md` and one row to the log of scored calls. If either file changed after the review opened, Call Coach writes nothing. A call with no client adds only the log row, with client General. **Scores** lists those calls and the average. The same average is the line at the top of the start screen.
+
 ## Files and privacy
 
 - `~/Library/Application Support/call-coach/` (readable only by you): `calls/<call id>/` holds each call's checkpoint, transcript, results and private closeout review; `calls.json` lists them; `token` and `coach-token` are the MCP tokens.
@@ -171,6 +173,8 @@ Optional, in `~/.config/call-coach/config.json`:
       "model": "~/Library/Application Support/call-coach/models/ggml-large-v3-turbo-q5_0.bin",
       "thresholds": {"answered": 0.5, "unasked": 0.9}
     }
+
+`clients_dir` sets the private clients folder used for scorecards and the coaching patterns file. Leave it out to keep the folder Call Coach already uses for client files.
 
 The installer writes the Jev part. A `TYPESAFE_API_KEY` environment variable, if set, takes priority. To keep the Jev key off your Mac, run a small broker that holds it, point `jev.url` at the broker, and set `"broker_secret_file"` to a file containing the broker's caller secret; Call Coach sends it in an `x-broker-secret` header. `thresholds` overrides any of the tuning values in `callcoach/jev.py` (`DEFAULTS`); each call's `results.json` records the values used. `CALL_COACH_PORT` changes the port (default 4800).
 

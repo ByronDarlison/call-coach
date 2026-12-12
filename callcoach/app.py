@@ -40,7 +40,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from . import closeout, focus, security, store
+from . import closeout, focus, score, security, store
 from .audio import Pipeline, Segment
 from .review import DATE, answer_review, date_reviews, date_value, plan_review, plan_review_dates
 from . import jev as _jev
@@ -161,6 +161,7 @@ class Session:
         self.scoring_limit: str | None = None  # attempt ceiling: all Jev scoring has stopped
         self.recheck_limit: str | None = None  # contradiction sub-limit: rechecks only; scoring continues
         self.stop_pass: str | None = None  # running, completed, failed, timed out, limit reached
+        self.score_review: dict | None = None  # proposal after Stop; hashes stay off the page
 
     @property
     def running(self) -> bool:
@@ -461,6 +462,8 @@ class Session:
             "scoring_limit": self.scoring_limit,
             "recheck_limit": self.recheck_limit,
             "stop_pass": self.stop_pass,
+            "score_review": score.public_review(self.score_review, self.state),
+            "score_average": score.average_line(config),
         }
         if with_review:
             snap["date_reviews"] = date_reviews(review_lines, self.started.year) if self.started else []
@@ -2413,6 +2416,7 @@ def reset_call() -> None:
     session.recheck_limit = None
     session.stop_pass = None
     session.partial_seq = 0
+    session.score_review = None
     session.reminders, session.focus = [], None
     session.focus_frozen, session.focus_no_client = False, False
     session.state, session.reviewing_saved = "idle", False
@@ -2732,11 +2736,41 @@ async def save_call() -> None:
         session.closeout_problem = None
     except (OSError, ValueError, TypeError):
         session.closeout_problem = "The call saved. Open its review to try loading it again."
+    try:
+        await attach_score_review()
+    except Exception:
+        session.score_review = {"error": "The score could not be prepared.", "measures": []}
     extra = f" Note: {' '.join(session.problems)}" if session.problems else ""
     named = stop_pass_sentence()
     session.say("Stopped. Results saved." + (f" {named}" if named else "") + extra,
                 "warn" if session.problems else "info")
     await session.bump()
+
+
+def score_call_payload() -> dict:
+    context = session.action_context or {}
+    client = context.get("client")
+    return {
+        "lines": [dict(line) for line in session.lines],
+        "planned_minutes": session.planned_minutes,
+        "started": session.started.isoformat() if session.started else None,
+        "title": session.title or "",
+        "client_key": client if isinstance(client, str) else "",
+    }
+
+
+async def attach_score_review() -> None:
+    """After a saved Stop, draft the measures. File bytes are hashed here, before Byron edits.
+
+    A later save of the same call, such as a transcript correction, leaves the open review as it is.
+    """
+    current = session.score_review
+    if isinstance(current, dict) and current.get("call_id") == session.call_id and current.get("measures"):
+        return
+    review = await asyncio.to_thread(score.propose_call, score_call_payload(), config)
+    if isinstance(review, dict):
+        review["call_id"] = session.call_id
+    session.score_review = review
 
 
 def index_entry(record: dict, folder: Path, saved: list[str], recovered: bool = False) -> dict:
@@ -3326,6 +3360,29 @@ async def api_start(request: Request) -> Response:
 @mcp.custom_route("/api/stop", methods=["POST"])
 async def api_stop(_: Request) -> Response:
     return await _action(request_stop)
+
+
+@mcp.custom_route("/api/score/approve", methods=["POST"])
+async def api_score_approve(request: Request) -> Response:
+    review = session.score_review
+    if session.state != "saved" or not isinstance(review, dict) or review.get("error") or not review.get("measures"):
+        return JSONResponse({"ok": False, "error": "There is no score to approve."}, status_code=400)
+    if review.get("saved"):
+        return JSONResponse({"ok": False, "error": "This score was already saved."}, status_code=400)
+    body = await _body(request)
+    try:
+        result = await asyncio.to_thread(score.approve, review, body)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    review["saved"] = True
+    review["saved_label"] = result["label"]
+    await session.bump()
+    return JSONResponse({"ok": True, "result": result})
+
+
+@mcp.custom_route("/api/score/history", methods=["GET"])
+async def api_score_history(_: Request) -> Response:
+    return JSONResponse(await asyncio.to_thread(score.history, config))
 
 
 @mcp.custom_route("/api/set", methods=["POST"])

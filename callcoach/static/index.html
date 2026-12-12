@@ -43,8 +43,8 @@
   .r { display: flex; align-items: center; justify-content: flex-end; gap: 8px 12px; flex-wrap: wrap; }
   #header-setup-slot { display: flex; align-items: center; min-width: 0; }
   #header-setup-slot:empty { display: none; }
-  #history { border-color: transparent; background: transparent; color: var(--blue-ink); font-weight: 700; }
-  #history:hover { background: var(--blue-soft); }
+  #history, #scores { border-color: transparent; background: transparent; color: var(--blue-ink); font-weight: 700; }
+  #history:hover, #scores:hover { background: var(--blue-soft); }
   #recording { display: none; color: var(--error); font-weight: 700; font-size: 13px; }
   .elapsed { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; color: var(--ink); }
   .elapsed.warn { color: var(--warn); }
@@ -53,6 +53,18 @@
   .state.live .dot { background: var(--met); }
   #saved-calls { padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
                  display: flex; flex-wrap: wrap; gap: 6px; }
+  #score-history { padding: 8px 16px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  #score-history p { margin: 4px 0; }
+  #score-average { margin: 0 0 14px; }
+  #score-review { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+                  padding: 16px 18px; margin: 0 0 14px; }
+  #score-review .score-row { padding: 8px 0; border-top: 1px solid var(--line); }
+  #score-review .measure { font-weight: 700; }
+  #score-review .target, #score-review .reason { color: var(--muted); font-size: 13px; margin: 2px 0; }
+  #score-review input[type="text"] { width: 100%; max-width: 280px; border: 1px solid var(--line2);
+                                      border-radius: 6px; padding: 6px 8px; min-height: 32px; }
+  #score-review .check { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-top: 4px; }
+  #score-total { font-weight: 700; }
   .statusline { padding: 6px 16px; font-size: 13px; border-bottom: 1px solid var(--line); background: var(--panel);
                 color: var(--muted); overflow-wrap: anywhere; }
   .statusline.warn { background: var(--warn-soft); color: var(--warn); font-weight: 700; }
@@ -262,6 +274,7 @@
   </div>
   <div class="r">
     <button id="history" type="button">Saved calls</button>
+    <button id="scores" type="button">Scores</button>
     <span id="recording" role="status"></span>
     <span id="meta" hidden></span>
     <span id="call-state" class="state" hidden><span class="dot" aria-hidden="true"></span><span id="call-state-label"></span></span>
@@ -270,8 +283,15 @@
   </div>
 </header>
 <div id="saved-calls" hidden></div>
+<div id="score-history" hidden></div>
 <div id="bar" class="statusline" role="status" aria-live="polite">Use headphones.</div>
 <div class="wrap" id="start-screen">
+  <p id="score-average" class="muted small">Average score: no scored calls yet.</p>
+  <section id="score-review" hidden aria-label="Score this call">
+    <h2>Score this call</h2>
+    <p id="score-review-status" class="action-note" role="status"></p>
+    <div id="score-review-form"></div>
+  </section>
   <div id="start-setup-slot">
     <details id="call-setup" open>
       <summary>Call setup</summary>
@@ -638,6 +658,21 @@ $("history").onclick = async () => {
   panel.hidden = false;
 };
 
+$("scores").onclick = async () => {
+  const panel = $("score-history");
+  if (!panel.hidden) { panel.hidden = true; return; }
+  const response = await fetch("/api/score/history").catch(() => null);
+  if (!response?.ok) return;
+  const data = await response.json();
+  panel.replaceChildren();
+  panel.appendChild(el("p", "", data.average_line || "Average score: no scored calls yet."));
+  const calls = data.calls || [];
+  if (!calls.length) panel.appendChild(el("p", "muted", "No scored calls yet."));
+  for (const call of calls)
+    panel.appendChild(el("p", "", `${call.date} · ${call.client} · ${call.kind} · ${call.score}`));
+  panel.hidden = false;
+};
+
 function renderTranscript(s) {
   if (s.reset) { lineNodes.clear(); $("transcript").replaceChildren(); }
   const empty = $("transcript").querySelector(".empty"); if (empty && s.lines.length) empty.remove();
@@ -838,14 +873,159 @@ function renderFocus(s) {
   paintBox(focus);
 }
 
+let scoreStamp = "";
+function renderScoreAverage(s) {
+  const line = $("score-average");
+  if (line) line.textContent = (s && s.score_average) || "Average score: no scored calls yet.";
+}
+function firstScoreNumber(text) {
+  const match = String(text || "").match(/\d+/);
+  return match ? Number(match[0]) : null;
+}
+function rowResult(value, target, counted) {
+  const text = String(value || "").trim();
+  const low = text.toLowerCase();
+  if (!counted || low === "" || low === "not counted" || low === "not applicable" || low === "n/a")
+    return {counted: false, hit: false};
+  const goal = String(target || "").trim();
+  const goalLow = goal.toLowerCase();
+  if (goalLow === "yes") return {counted: true, hit: low === "yes"};
+  if (goalLow === "no") return {counted: true, hit: low === "no"};
+  if (goalLow === "every one" || goalLow === "everyone" || goalLow === "all")
+    return {counted: true, hit: ["every one", "everyone", "all", "yes"].includes(low)};
+  let match = goal.match(/^(\d+)\s+or\s+fewer$/i);
+  if (match) {
+    const number = firstScoreNumber(text);
+    return {counted: number !== null, hit: number !== null && number <= Number(match[1])};
+  }
+  match = goal.match(/^(\d+)\s+or\s+more$/i);
+  if (match) {
+    const number = firstScoreNumber(text);
+    return {counted: number !== null, hit: number !== null && number >= Number(match[1])};
+  }
+  if (/^\d+$/.test(goal)) {
+    const number = firstScoreNumber(text);
+    return {counted: number !== null, hit: number !== null && number === Number(goal)};
+  }
+  if (goalLow === "none") {
+    const number = firstScoreNumber(text);
+    if (number !== null) return {counted: true, hit: number === 0};
+    return {counted: true, hit: low === "none" || low === "0" || low === "0%"};
+  }
+  return {counted: true, hit: low === goalLow};
+}
+function formatOf10(value) {
+  const text = value.toFixed(1);
+  return (text.endsWith(".0") ? text.slice(0, -2) : text) + " of 10";
+}
+function scoreSentence(hits, counted) {
+  if (counted <= 0) return "Score: 0 of 0 counted";
+  return `Score: ${formatOf10(10 * hits / counted)} (${hits} of ${counted} counted)`;
+}
+function paintScoreTotal() {
+  const host = $("score-rows");
+  const total = $("score-total");
+  if (!host || !total) return;
+  let hits = 0, counted = 0;
+  for (const row of host.querySelectorAll(".score-row")) {
+    const result = rowResult(row.querySelector('input[type="text"]').value, row.dataset.target || "",
+      !row.querySelector('input[type="checkbox"]').checked);
+    if (result.counted) {
+      counted += 1;
+      if (result.hit) hits += 1;
+    }
+  }
+  total.textContent = scoreSentence(hits, counted);
+}
+function renderScore(s) {
+  const panel = $("score-review");
+  if (!panel) return;
+  const review = s.score_review;
+  const show = s.state === "saved" && review;
+  panel.hidden = !show;
+  if (!show) { scoreStamp = ""; return; }
+  const stamp = JSON.stringify([s.call_id, review]);
+  if (stamp === scoreStamp) return;
+  scoreStamp = stamp;
+  const status = $("score-review-status");
+  const form = $("score-review-form");
+  status.textContent = review.error || (review.saved ? "Saved." : "Nothing is written until you approve.");
+  form.replaceChildren();
+  if (review.error) return;
+  if (review.saved) {
+    form.appendChild(el("p", "", review.saved_label || "Saved."));
+    return;
+  }
+  form.appendChild(el("p", "", `${review.date} · ${review.client}`));
+  const kind = el("input");
+  kind.id = "score-kind";
+  kind.type = "text";
+  kind.maxLength = 80;
+  kind.value = review.kind || "";
+  kind.setAttribute("aria-label", "Kind of call");
+  const kindLabel = el("label", "", "Kind of call ");
+  kindLabel.appendChild(kind);
+  form.appendChild(kindLabel);
+  const rows = el("div");
+  rows.id = "score-rows";
+  for (const measure of review.measures || []) {
+    const row = el("div", "score-row");
+    row.dataset.measure = measure.measure;
+    row.dataset.target = measure.target || "";
+    row.appendChild(el("div", "measure", measure.measure));
+    row.appendChild(el("p", "target", `Target: ${measure.target || ""}`));
+    const input = el("input");
+    input.type = "text";
+    input.maxLength = 80;
+    input.value = measure.value || "";
+    input.setAttribute("aria-label", measure.measure);
+    input.addEventListener("input", paintScoreTotal);
+    row.appendChild(input);
+    if (measure.reason) row.appendChild(el("p", "reason", measure.reason));
+    const box = el("input");
+    box.type = "checkbox";
+    box.checked = !measure.counted;
+    box.setAttribute("aria-label", `Not counted: ${measure.measure}`);
+    box.addEventListener("change", paintScoreTotal);
+    const check = el("label", "check");
+    check.append(box, document.createTextNode(" Not counted"));
+    row.appendChild(check);
+    rows.appendChild(row);
+  }
+  form.appendChild(rows);
+  const total = el("p");
+  total.id = "score-total";
+  form.appendChild(total);
+  const approve = el("button", "primary", "Approve score");
+  approve.id = "score-approve";
+  approve.type = "button";
+  approve.onclick = async () => {
+    approve.disabled = true;
+    const measures = [];
+    for (const row of rows.querySelectorAll(".score-row")) {
+      measures.push({
+        measure: row.dataset.measure,
+        value: row.querySelector('input[type="text"]').value,
+        counted: !row.querySelector('input[type="checkbox"]').checked,
+      });
+    }
+    const data = await post("/api/score/approve", {kind: kind.value, measures});
+    approve.disabled = false;
+    if (!data.ok && data.error) status.textContent = data.error;
+  };
+  form.appendChild(approve);
+  paintScoreTotal();
+}
+
 let stopHint = false;
 function render(s) {
-  if (s.reset) lastFocusKey = "";
+  if (s.reset) { lastFocusKey = ""; scoreStamp = ""; }
   if (s.reset || !state) state = s; else state = Object.assign(state, s);
   if (s.lines && s.lines.some((l) => l.wrap_up_candidate)) stopHint = true;
   if (s.reset) stopHint = false;
   renderNotices(state);
   renderHeader(state); renderOnNow(state); renderAskNext(state); renderFocus(state); renderQuestions(state); renderDateReviews(state); renderTranscript(s);
+  renderScoreAverage(state); renderScore(state);
   if (window.renderCallActions) window.renderCallActions(state);
 }
 
