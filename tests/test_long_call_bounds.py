@@ -244,20 +244,20 @@ class CeilingTests(unittest.IsolatedAsyncioTestCase):
         self.clients.append(client)
         return client
 
-    async def test_default_ceiling_is_1500_and_the_next_attempt_is_refused(self):
-        self.assertEqual(thresholds()["attempt_ceiling"], 1500)
+    async def test_default_ceiling_is_3000_and_the_next_attempt_is_refused(self):
+        self.assertEqual(thresholds()["attempt_ceiling"], 3000)
         self.assertEqual(thresholds()["contradiction_ceiling"], 200)
         client = self.open_client(thresholds())
-        for _ in range(1500):
+        for _ in range(3000):
             await ask(client, "answer")
-        self.assertEqual(client.client.posts, 1500)
+        self.assertEqual(client.client.posts, 3000)
         with self.assertRaises(ScoringLimited) as caught:
             await ask(client, "answer")
         self.assertEqual(caught.exception.kind, "attempt")
-        self.assertEqual(client.client.posts, 1500)
+        self.assertEqual(client.client.posts, 3000)
         self.assertEqual(client.health.state, "ok")
         self.assertIn("scoring has stopped", str(caught.exception))
-        self.assertIn("1500 attempt limit", str(caught.exception))
+        self.assertIn("3000 attempt limit", str(caught.exception))
 
     async def test_a_lowered_ceiling_and_a_retry_both_count(self):
         limits = thresholds()

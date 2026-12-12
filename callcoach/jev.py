@@ -46,7 +46,7 @@ DEFAULTS = {
     "follow_up": 0.85,  # replay of a real call: substantive answers score 0.67 to 0.94, so the bar is high
     "wrap_up": 0.8,  # tested: "That is all my questions" 0.94, a polite "thanks" mid-call 0.37
     "injection": 0.8,
-    "attempt_ceiling": 1500,  # every Jev attempt on this call, including retries
+    "attempt_ceiling": 3000,  # every Jev attempt on this call, including retries (raised from 1500)
     "contradiction_ceiling": 200,  # contradiction attempts; also counted in attempt_ceiling
 }
 EVIDENCE_CHAR_LIMIT = 12000
