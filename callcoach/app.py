@@ -476,7 +476,8 @@ class Session:
         self.refresh_stretches()
         return {
             "call_id": self.call_id, "title": self.title, "questions_path": str(self.questions_path),
-            "started": self.started.isoformat() if self.started else None, "state": self.state,
+            "started": self.started.isoformat() if self.started else None,
+            "planned_minutes": self.planned_minutes, "state": self.state,
             "questions": [dict(saved_item(q), followups=[saved_item(f) for f in q.followups]) for q in self.questions],
             "loose": [saved_item(f) for f in self.loose], "lines": self.lines, "names": self.names,
             "asked_events": [e.__dict__ for e in sorted(self.asked)],
@@ -2072,16 +2073,29 @@ async def jev_loop() -> None:
 
 def clock_view() -> dict | None:
     """Elapsed and remaining time, in whole minutes, while a planned call is running.
-    Nothing when the call is not running or the file has no planned length."""
+    Nothing when the call is not running or the file has no planned length.
+    When minutes_over is enabled, the same timer reads "52 of 60 min" and changes colour
+    only once the call runs past the planned length."""
     if not session.running or not session.planned_minutes:
         return None
-    elapsed = int(audio_now() // 60)
+    now = audio_now()
+    elapsed = int(now // 60)
     left = session.planned_minutes - elapsed
+    if "minutes_over" in score.enabled_live_counts(config):
+        call = {"planned_minutes": session.planned_minutes, "lines": session.lines}
+        shown = score.elapsed_minutes(call, now)
+        over = score.minutes_over_count(call, now) or 0
+        return {"text": f"{shown} of {session.planned_minutes} min", "warn": over > 0}
     if left >= 0:
         text = f"{elapsed} min in · {left} min left"
     else:
         text = f"{elapsed} min in · {-left} min over"
     return {"text": text, "warn": left <= 10}
+
+
+def live_count_view() -> list[dict]:
+    """Chips for the owner page. Empty until config names a count. Minutes over stays on the timer."""
+    return score.strip_items(score_call_payload(), config, now=audio_now())
 
 
 def closing_questions() -> list[Question] | None:
@@ -3035,6 +3049,7 @@ async def events(request: Request) -> Response:
                 snap = fn(with_transcript=False)
             snap["actions"] = browser_actions()
             snap["focus"] = focus_event()
+            snap["live_counts"] = live_count_view()
             if reset:
                 snap["reset"], snap["lines"] = True, list(session.lines)
             else:

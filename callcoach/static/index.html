@@ -133,9 +133,13 @@
   #onnow .then, #onnow .notes { margin: 4px 0 0; padding: 0; list-style: none; }
   #asknext .acts { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px; }
   #asknext.show:has(+ #focus-strip:not([hidden])) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-  #focus-strip { margin: 14px 16px 8px; display: flex; align-items: stretch; background: var(--panel);
+  #focus-strip { margin: 14px 16px 8px; display: flex; flex-wrap: wrap; align-items: stretch; background: var(--panel);
                  border: 1px solid var(--line); border-left: 6px solid var(--line2); border-radius: 10px;
                  min-height: 40px; font-size: 14px; }
+  #live-counts { flex: 1 1 240px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px;
+                 padding: 7px 14px; min-width: 0; }
+  #live-counts .meter { white-space: nowrap; }
+  #live-counts .meter.off { color: var(--warn); font-weight: 700; }
   #asknext.show + #focus-strip:not([hidden]) { margin-top: 0; border-top: 0; border-radius: 0 0 10px 10px; }
   #focus-strip .rem { flex: 1 1 auto; display: flex; align-items: center; gap: 10px; padding: 7px 14px; min-width: 0; }
   #focus-strip .k { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
@@ -352,6 +356,7 @@
 </div>
 <div id="focus-strip" class="strip" role="region" aria-label="Focus for this call" hidden>
   <div class="rem"><span class="k">Focus</span><ul id="focus-items"></ul><span id="focus-msg"></span><span id="focus-src" class="src"></span></div>
+  <div id="live-counts" hidden></div>
 </div>
 <div class="ptabs" role="tablist" aria-label="Show">
   <button type="button" class="seg on" id="tab-questions" role="tab" aria-selected="true" aria-controls="question-pane">Questions</button>
@@ -861,6 +866,13 @@ function paintBox(focus) {
 }
 
 let lastFocusKey = "";
+function renderLiveCounts(s) {
+  const host = $("live-counts");
+  const items = (s && s.live_counts) || [];
+  host.hidden = !items.length;
+  host.replaceChildren(...items.map((item) => el("span", item.off ? "meter off" : "meter", item.text)));
+}
+
 function renderFocus(s) {
   const focus = s.focus || {state: "loading", items: [], source: "patterns", no_client: false};
   const live = s.state === "listening" || s.state === "starting" || s.state === "stopping";
@@ -1024,7 +1036,7 @@ function render(s) {
   if (s.lines && s.lines.some((l) => l.wrap_up_candidate)) stopHint = true;
   if (s.reset) stopHint = false;
   renderNotices(state);
-  renderHeader(state); renderOnNow(state); renderAskNext(state); renderFocus(state); renderQuestions(state); renderDateReviews(state); renderTranscript(s);
+  renderHeader(state); renderOnNow(state); renderAskNext(state); renderFocus(state); renderLiveCounts(state); renderQuestions(state); renderDateReviews(state); renderTranscript(s);
   renderScoreAverage(state); renderScore(state);
   if (window.renderCallActions) window.renderCallActions(state);
 }

@@ -176,6 +176,12 @@ Optional, in `~/.config/call-coach/config.json`:
 
 `clients_dir` sets the private clients folder used for scorecards and the coaching patterns file. Leave it out to keep the folder Call Coach already uses for client files.
 
+`live_counts` chooses which coaching counts show beside the reminders under Ask next while a call is running. Leave it out, or use an empty list, and nothing is added. The names are `right_leading` (five or fewer), `two_questions` (zero), `and_what_else` (three or more), `repeated_why` (zero), `talked_over` (zero), `talk_share` (no target), and `minutes_over`. `minutes_over` changes the timer to the form `52 of 60 min` and colours it only after the planned length. The others sit on that reminder strip and wrap onto a second line when the row is full. A count changes colour once, when it is on the wrong side of its target. There is no sound, flash, or pop-up.
+
+    "live_counts": ["two_questions", "and_what_else"]
+
+`scripts/check_live_counts.py` reads one saved call's `state.json` and prints each count's final number. It prints no transcript text.
+
 The installer writes the Jev part. A `TYPESAFE_API_KEY` environment variable, if set, takes priority. To keep the Jev key off your Mac, run a small broker that holds it, point `jev.url` at the broker, and set `"broker_secret_file"` to a file containing the broker's caller secret; Call Coach sends it in an `x-broker-secret` header. `thresholds` overrides any of the tuning values in `callcoach/jev.py` (`DEFAULTS`); each call's `results.json` records the values used. `CALL_COACH_PORT` changes the port (default 4800).
 
 ## Speech model

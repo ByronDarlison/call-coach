@@ -31,8 +31,32 @@ SCORECARD_NAME = "coaching-scorecard.md"
 UNCOUNTED = {"", "not counted", "not applicable", "n/a"}
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 RIGHT_ENDING = re.compile(r"""right\s*\?\s*["')\]]*\s*$""", re.I)
+LEADING = re.compile(
+    r"(?:don'?t you|do you think|wouldn'?t you|isn'?t it|aren'?t you|didn'?t you|"
+    r"shouldn'?t you|couldn'?t you|haven'?t you|wasn'?t it|weren'?t you)\b",
+    re.I,
+)
+WHY_WORD = re.compile(r"\bwhy\b", re.I)
 WORD = re.compile(r"[A-Za-z0-9']+")
 MISSING = "missing"
+# Shown only when named in config live_counts. Targets are the ones on the card.
+COUNT_ORDER = (
+    "right_leading",
+    "two_questions",
+    "and_what_else",
+    "repeated_why",
+    "minutes_over",
+    "talk_share",
+    "talked_over",
+)
+_STRIP = {
+    "right_leading": ("Right", "5", "at_most", 5),
+    "two_questions": ("Two questions", "0", "at_most", 0),
+    "and_what_else": ('And what else?', "3+", "at_least", 3),
+    "repeated_why": ("Why", "0", "at_most", 0),
+    "talked_over": ("Talked over", "0", "at_most", 0),
+    "talk_share": ("Talk", None, "info", None),
+}
 
 
 def clients_root(config: dict | None = None) -> Path:
@@ -132,54 +156,204 @@ def _you_lines(call: dict) -> list[str]:
     return texts
 
 
+def _call_lines(call: dict) -> list[dict]:
+    return [line for line in (call.get("lines") or []) if isinstance(line, dict)]
+
+
+def _moment(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def right_ending(text: str) -> bool:
+    return bool(RIGHT_ENDING.search(str(text).strip()))
+
+
+def leading_question(text: str) -> bool:
+    """A question that opens by suggesting the answer. A trailing right? is counted separately."""
+    if "?" not in str(text):
+        return False
+    for sentence in re.split(r"[.?!]+", str(text)):
+        words = sentence.split()
+        while words and words[0].casefold().strip(",;") in {"so", "and", "but", "well", "okay", "ok", "um", "uh"}:
+            words.pop(0)
+        if words and LEADING.match(" ".join(words)):
+            return True
+    return False
+
+
+def right_leading_count(call: dict) -> int:
+    """Your lines that end in right? or open as a leading question. One line counts once."""
+    return sum(1 for text in _you_lines(call) if right_ending(text) or leading_question(text))
+
+
+def two_question_count(call: dict) -> int:
+    return sum(1 for text in _you_lines(call) if text.count("?") >= 2)
+
+
+def and_what_else_count(call: dict) -> int:
+    return sum(text.casefold().count("and what else") for text in _you_lines(call))
+
+
+def repeated_why_count(call: dict) -> int:
+    """Your lines that ask why. The target is zero, so each such line counts."""
+    return sum(1 for text in _you_lines(call) if "?" in text and WHY_WORD.search(text))
+
+
+def talked_over_count(call: dict) -> int:
+    """Your lines that start while a Them line is still running. One line counts once.
+
+    This is the combined talked-over and interruption count. The review draft still
+    judges those measures; the live strip and the check script share this function.
+    """
+    them = []
+    starts = []
+    for line in _call_lines(call):
+        start, end = _moment(line.get("start")), _moment(line.get("end"))
+        if start is None or end is None:
+            continue
+        if line.get("speaker") == "Them":
+            them.append((start, end))
+        elif line.get("speaker") == "You":
+            starts.append(start)
+    return sum(1 for start in starts if any(begin <= start < stop for begin, stop in them))
+
+
+def talk_share_percent(call: dict) -> int | None:
+    you = them = 0
+    for line in _call_lines(call):
+        words = len(WORD.findall(str(line.get("text") or "")))
+        if line.get("speaker") == "You":
+            you += words
+        else:
+            them += words
+    total = you + them
+    if total == 0:
+        return None
+    return round(100 * you / total)
+
+
+def planned_minutes(call: dict) -> int | None:
+    planned = call.get("planned_minutes")
+    if isinstance(planned, bool) or not isinstance(planned, int) or planned <= 0:
+        return None
+    return planned
+
+
+def elapsed_minutes(call: dict, now: float | None = None) -> int:
+    """Whole minutes from the live clock when one is passed, otherwise from the latest line end."""
+    if now is not None and _moment(now) is not None:
+        return int(_moment(now) // 60)
+    ends = [end for line in _call_lines(call) if (end := _moment(line.get("end"))) is not None]
+    return int(max(ends) // 60) if ends else 0
+
+
+def minutes_over_count(call: dict, now: float | None = None) -> int | None:
+    planned = planned_minutes(call)
+    if planned is None:
+        return None
+    return max(0, elapsed_minutes(call, now) - planned)
+
+
+def count_values(call: dict, now: float | None = None) -> dict[str, int | None]:
+    """Every candidate count. None means this call has no number for that count."""
+    if not isinstance(call, dict):
+        call = {}
+    return {
+        "right_leading": right_leading_count(call),
+        "two_questions": two_question_count(call),
+        "and_what_else": and_what_else_count(call),
+        "repeated_why": repeated_why_count(call),
+        "minutes_over": minutes_over_count(call, now),
+        "talk_share": talk_share_percent(call),
+        "talked_over": talked_over_count(call),
+    }
+
+
+def count_lines(call: dict, now: float | None = None) -> list[tuple[str, int]]:
+    """Name and number for each count that has a number. No transcript text."""
+    values = count_values(call, now)
+    return [(name, int(values[name])) for name in COUNT_ORDER if values[name] is not None]
+
+
+def enabled_live_counts(config: dict | None) -> list[str]:
+    """Names from config live_counts, in that order. Missing or empty shows nothing."""
+    if not isinstance(config, dict):
+        return []
+    raw = config.get("live_counts", [])
+    if not isinstance(raw, list):
+        return []
+    chosen = []
+    for item in raw:
+        if isinstance(item, str) and item in COUNT_ORDER and item not in chosen:
+            chosen.append(item)
+    return chosen
+
+
+def _off_target(kind: str, limit: int, value: int) -> bool:
+    if kind == "at_most":
+        return value > limit
+    if kind == "at_least":
+        return value < limit
+    return False
+
+
+def strip_items(call: dict, config: dict | None = None, now: float | None = None) -> list[dict]:
+    """The chips under Ask next. Minutes over is the timer, not a chip. Talk share has no target."""
+    values = count_values(call, now)
+    items = []
+    for name in enabled_live_counts(config):
+        if name == "minutes_over":
+            continue
+        label, target, kind, limit = _STRIP[name]
+        value = values[name]
+        if value is None:
+            continue
+        if kind == "info":
+            items.append({"name": name, "text": f"{label} {value}%", "off": False})
+            continue
+        items.append({
+            "name": name,
+            "text": f"{label} {value} / {target}",
+            "off": _off_target(kind, limit, value),
+        })
+    return items
+
+
 def local_count(name: str, call: dict) -> tuple[bool, str, str]:
     """A simple transcript count, or (False, "", "") when Opus should draft this measure.
 
-    An interruption is not timed from the audio, so it stays with the draft.
+    An interruption is not timed from the audio in this review, so it stays with the draft.
+    The live strip counts that overlap separately, from line start and end.
     """
     folded = name.casefold()
     if "interruption" in folded or "talked over" in folded:
         return False, "", ""
     if "minutes over" in folded:
-        planned = call.get("planned_minutes")
-        if isinstance(planned, bool) or not isinstance(planned, int) or planned <= 0:
+        planned = planned_minutes(call)
+        over = minutes_over_count(call)
+        if planned is None or over is None:
             return True, "", ""
-        ends = []
-        for line in call.get("lines") or []:
-            if not isinstance(line, dict):
-                continue
-            end = line.get("end")
-            if isinstance(end, bool) or not isinstance(end, (int, float)):
-                continue
-            ends.append(float(end))
-        elapsed = int(max(ends) // 60) if ends else 0
-        over = max(0, elapsed - planned)
         return True, str(over), f"Counted {over} minutes over the planned length of {planned}."
     if "and what else" in folded:
-        found = sum(text.casefold().count("and what else") for text in _you_lines(call))
+        found = and_what_else_count(call)
         return True, str(found), f"Counted {found} uses of the phrase."
     if "two question" in folded:
-        found = sum(1 for text in _you_lines(call) if text.count("?") >= 2)
+        found = two_question_count(call)
         return True, str(found), f"Counted {found} turns that ask two questions."
     if "share of the word" in folded:
-        you = them = 0
-        for line in call.get("lines") or []:
-            if not isinstance(line, dict):
-                continue
-            words = len(WORD.findall(str(line.get("text") or "")))
-            if line.get("speaker") == "You":
-                you += words
-            else:
-                them += words
-        total = you + them
-        if total == 0:
+        percent = talk_share_percent(call)
+        if percent is None:
             return True, "", ""
-        percent = round(100 * you / total)
         value = f"{percent}%"
         return True, value, f"Counted the speaker's share of the words as {value}."
-    if "right?" in folded:
-        found = sum(1 for text in _you_lines(call) if RIGHT_ENDING.search(text.strip()))
-        return True, str(found), f"Counted {found} turns ending in that question."
+    if "leading" in folded or "right?" in folded:
+        found = right_leading_count(call)
+        return True, str(found), f"Counted {found} leading questions and right? endings."
+    if "repeated" in folded and "why" in folded:
+        found = repeated_why_count(call)
+        return True, str(found), f"Counted {found} questions that ask why."
     return False, "", ""
 
 
