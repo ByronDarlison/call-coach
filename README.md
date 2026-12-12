@@ -142,9 +142,9 @@ Each call's results show its Jev cost, and the page shows it live.
 
 ## Client actions and saved-call review
 
-Confirm a client before Start. A top-level `Client: client-slug` line in the questions file or a questions file under the client's folder can suggest the client. Pick **No client** for an interview. Select which open actions from **From last time** you want to raise.
+Choose a client or **No client**. The choice loads that preparation immediately. A participant change updates the same preparation. A top-level `Client: client-slug` line in the questions file or a questions file under the client's folder can suggest the client. Pick **No client** for an interview. Select which open actions from **From last time** you want to raise. A `Compiled:` line before the first question hides **From last time**, and those hidden carry-over choices do not block Start.
 
-For a one-to-one call, confirm the other participant’s name alongside the client. Leave the participant blank for a group.
+For a one-to-one call, enter the other participant’s name alongside the client. Leave the participant blank for a group.
 
 After Stop saves the call, **Commitments to review** picks up supported commitments from the local transcript and shows the action, proposed owner, and source line. Check the list, edit or remove anything, or use **Add missed commitment**. Complete any missing owner details, then use **Review file changes** and **Approve and write to this file**. Changes to a proposal, client file, or source evidence require a fresh preview. Workflow and software findings appear under **Improve Call Coach**.
 

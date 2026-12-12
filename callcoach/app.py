@@ -140,7 +140,9 @@ class Session:
         self.loose_issued = 0  # off-list keys handed out (f1, f2, ...), so a removed key is never reused
         self.updates: list[int] = []  # lines re-reviewed after their first review, for wait_for_update
         self.client_hint: str | None = None
-        self.preparation: dict | None = None  # None means Start must wait for the owner's confirmation
+        self.questions_compiled = False  # a Compiled: line in the loaded questions file
+        self.preparation: dict | None = None  # None means Start must wait for a client choice
+        self.preparation_mark: int | None = None  # latest client-choice request; an older one is ignored
         self.action_context = closeout.new_context()
         self.closeout_problem: str | None = None
         self.planned_minutes: int | None = None  # from the questions file; nothing about time shows without it
@@ -2239,6 +2241,7 @@ def load_questions(path: Path, text: str | None = None) -> None:
     if text is None:
         text, path = read_questions_file(path)
     fallback = path.stem.replace("-", " ").replace("_", " ").strip().capitalize()
+    compiled = closeout.compiled_file(text)
     try:
         parsed = parse_questions(closeout.question_text(text), fallback)
     except ValueError as exc:
@@ -2248,6 +2251,7 @@ def load_questions(path: Path, text: str | None = None) -> None:
     session.planned_minutes = parsed.planned_minutes
     session.terms = list(parsed.terms)
     session.client_hint = closeout.suggested_client(path, text)
+    session.questions_compiled = compiled
     publish_focus(freeze=False, reminders=list(parsed.reminders))
     sections = len({q.section for q in parsed.questions if q.section})
     session.say(f"Loaded {len(parsed.questions)} questions" + (f" in {sections} sections" if sections else "")
@@ -2267,6 +2271,7 @@ def reset_call() -> None:
     session.focus_frozen, session.focus_no_client = False, False
     session.state, session.reviewing_saved = "idle", False
     session.preparation, session.client_hint = None, None
+    session.questions_compiled, session.preparation_mark = False, None
     session.action_context = closeout.new_context()
     session.closeout_problem = None
     clear_scores()
@@ -2353,6 +2358,11 @@ def focus_event() -> dict:
             "source": session.focus["source"], "no_client": no_client}
 
 
+def start_client_ready(expected_client: str | None) -> bool:
+    """The Start guard. The loaded preparation is the client the page asked to start with."""
+    return session.preparation is not None and session.preparation["client"] == expected_client
+
+
 def begin_call() -> None:
     preparation = session.preparation
     if session.state in ("saved", "failed"):
@@ -2376,7 +2386,7 @@ async def start_session(*, require_client_choice: bool = False, expected_client:
             raise RuntimeError("The last call has not been saved yet. Press Stop to try saving again.")
         if not session.questions_path:
             raise RuntimeError("Load a questions file first.")
-        if require_client_choice and (session.preparation is None or session.preparation["client"] != expected_client):
+        if require_client_choice and not start_client_ready(expected_client):
             raise RuntimeError("Confirm the client or choose No client before starting.")
         begin_call()
         call_id = session.call_id
@@ -2829,6 +2839,7 @@ def browser_actions() -> dict:
     return {
         "hint": session.client_hint,
         "participant_hint": closeout.participant_hint(session.title or ""),
+        "compiled": session.questions_compiled,
         "prepared": session.preparation,
         "current": session.action_context if session.call_id else None,
         "error": session.closeout_problem,
@@ -2860,17 +2871,28 @@ async def api_action_clients(request: Request) -> Response:
 
 @mcp.custom_route("/api/actions/client", methods=["POST"])
 async def api_action_client(request: Request) -> Response:
-    def confirm(body):
+    def choose(body):
         check_can_load()
         key = body.get("client")
+        if not isinstance(key, str) or (key != "" and not closeout.CLIENT_KEY.fullmatch(key)):
+            raise ValueError("Choose a client from the list.")
+        mark = body.get("mark")
+        if type(mark) is int and type(session.preparation_mark) is int and mark < session.preparation_mark:
+            return session.preparation
+        if type(mark) is int:
+            session.preparation_mark = mark
+        participant = closeout.short(body.get("participant"), 100)
+        participant = participant if closeout.named_owner(participant) else ""
+        current = session.preparation
+        if current is not None and current.get("client") == key:
+            current["participant"] = participant
+            return current
         prior = closeout.Sheet.read(key).open_actions() if key != "" else []
         session.preparation = closeout.new_context()
-        participant = closeout.short(body.get("participant"), 100)
-        session.preparation.update(client=key, prior=prior,
-                                   participant=participant if closeout.named_owner(participant) else "")
+        session.preparation.update(client=key, prior=prior, participant=participant)
         return session.preparation
 
-    return await closeout_response(request, confirm, write=True)
+    return await closeout_response(request, choose, write=True)
 
 
 @mcp.custom_route("/api/actions/raise", methods=["POST"])
