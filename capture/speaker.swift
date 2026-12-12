@@ -1,13 +1,15 @@
 import AppKit
+import AudioToolbox
 import AVFoundation
 import CoreAudio
 import Foundation
 
 // Live-test speaker. One binary, three modes:
-//   play <folder>       show a small window and play audio paths posted in the folder
-//   volume <name> [0-1] read or set an output device's scalar volume
-//   mic-in-use <name>   print yes, no, missing, or unknown for that input device
+//   play <folder> [device name]  show a small window and play audio paths posted in the folder
+//   volume <name> [0-1]          read or set an output device's scalar volume
+//   mic-in-use <name>            print yes, no, missing, or unknown for that input device
 // The play mode polls the folder so nothing has to keep a pipe open.
+// A device name plays every file into that output. No device name uses the system default output.
 // A file named quit asks the process to exit. A file ending in .play holds an audio path.
 
 let args = CommandLine.arguments
@@ -136,6 +138,30 @@ func runningSomewhere(_ id: AudioDeviceID) -> String {
     return "unknown"
 }
 
+func setOutputDevice(_ engine: AVAudioEngine, _ id: AudioDeviceID) -> Bool {
+    if engine.outputNode.audioUnit == nil {
+        engine.prepare()
+    }
+    guard let unit = engine.outputNode.audioUnit else {
+        return false
+    }
+    var device = id
+    let status = AudioUnitSetProperty(
+        unit,
+        kAudioOutputUnitProperty_CurrentDevice,
+        kAudioUnitScope_Global,
+        0,
+        &device,
+        UInt32(MemoryLayout<AudioDeviceID>.size))
+    return status == noErr
+}
+
+func failOutput(_ name: String) -> Never {
+    let line = "Output device not found: \(name)\n"
+    FileHandle.standardError.write(Data(line.utf8))
+    exit(1)
+}
+
 func runMicInUse() -> Never {
     guard args.count >= 3, let id = matchingDevice(args[2]) else {
         print("missing")
@@ -147,10 +173,46 @@ func runMicInUse() -> Never {
 
 final class Playlist: NSObject {
     let directory: String
+    let engine: AVAudioEngine?
+    let node: AVAudioPlayerNode?
     var player: AVAudioPlayer?
+    var reading: AVAudioFile?
+    var wired = false
 
-    init(directory: String) {
+    init(directory: String, engine: AVAudioEngine?, node: AVAudioPlayerNode?) {
         self.directory = directory
+        self.engine = engine
+        self.node = node
+    }
+
+    func playFile(_ target: String) {
+        if let engine = engine, let node = node {
+            guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: target)) else {
+                return
+            }
+            reading = file
+            if engine.isRunning {
+                node.stop()
+                engine.stop()
+            }
+            if wired {
+                engine.disconnectNodeOutput(node)
+            }
+            engine.connect(node, to: engine.mainMixerNode, format: file.processingFormat)
+            wired = true
+            do {
+                try engine.start()
+            } catch {
+                return
+            }
+            node.scheduleFile(file, at: nil, completionHandler: nil)
+            node.play()
+            return
+        }
+        if let next = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: target)) {
+            player = next
+            player?.play()
+        }
     }
 
     @objc func poll() {
@@ -163,9 +225,8 @@ final class Playlist: NSObject {
             let marker = directory + "/" + name
             if let audio = try? String(contentsOfFile: marker, encoding: .utf8) {
                 let target = audio.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !target.isEmpty, let next = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: target)) {
-                    player = next
-                    player?.play()
+                if !target.isEmpty {
+                    playFile(target)
                 }
             }
             try? files.removeItem(atPath: marker)
@@ -175,10 +236,26 @@ final class Playlist: NSObject {
 
 func runPlay() -> Never {
     guard args.count >= 3 else {
-        fputs("usage: speaker play <folder>\n", stderr)
+        fputs("usage: speaker play <folder> [device name]\n", stderr)
         exit(2)
     }
-    let playlist = Playlist(directory: args[2])
+    var routed: AVAudioEngine?
+    var node: AVAudioPlayerNode?
+    if args.count >= 4 {
+        let wanted = args[3...].joined(separator: " ")
+        guard let id = matchingDevice(wanted) else {
+            failOutput(wanted)
+        }
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        if !setOutputDevice(engine, id) {
+            failOutput(wanted)
+        }
+        routed = engine
+        node = player
+    }
+    let playlist = Playlist(directory: args[2], engine: routed, node: node)
     Timer.scheduledTimer(timeInterval: 0.2, target: playlist, selector: #selector(Playlist.poll),
                          userInfo: nil, repeats: true)
     let app = NSApplication.shared
@@ -203,5 +280,5 @@ if args.count >= 2 && args[1] == "mic-in-use" {
 if args.count >= 2 && args[1] == "play" {
     runPlay()
 }
-fputs("usage: speaker play <folder> | volume <name> [0-1] | mic-in-use <name>\n", stderr)
+fputs("usage: speaker play <folder> [device name] | volume <name> [0-1] | mic-in-use <name>\n", stderr)
 exit(2)
