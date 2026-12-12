@@ -18,6 +18,7 @@ from . import commitments, store
 
 CLIENT_KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 CLIENT_LINE = re.compile(r"^client:\s*([a-z0-9_-]+)\s*$", re.I)
+COMPILED_LINE = re.compile(r"^compiled:\s*.*$", re.I)
 ACTION_ID = re.compile(r"[a-f0-9]{20}")
 ACTION_TAG = re.compile(r"\s*<!-- call-coach-action:([a-f0-9]{20}) -->")
 COLUMNS = ["Item", "Status", "Due", "Owner", "Source"]
@@ -96,21 +97,37 @@ def suggested_client(path: Path, text: str) -> str | None:
     return key if key and any(item["id"] == key for item in client_options()) else None
 
 
-def client_metadata(text: str) -> tuple[int | None, str | None]:
-    """Metadata belongs before any question, section or fenced notes."""
+def _preamble(text: str):
+    """Lines before the first question, section or fence. Metadata lives here, and only in the first 15 lines."""
     for index, line in enumerate(text.splitlines()[:15]):
         if re.match(r"^\s*(?:[-+*]\s|\d+[.)]\s|\x60\x60\x60|~~~|## )", line):
             break
+        yield index, line
+
+
+def client_metadata(text: str) -> tuple[int | None, str | None]:
+    """Metadata belongs before any question, section or fenced notes."""
+    for index, line in _preamble(text):
         match = CLIENT_LINE.fullmatch(line)
         if match:
             return index, match[1].lower()
     return None, None
 
 
+def compiled_file(text: str) -> bool:
+    """A compiled questions file marks itself with a preamble line `Compiled:`."""
+    return any(COMPILED_LINE.fullmatch(line) for _, line in _preamble(text))
+
+
 def question_text(text: str) -> str:
-    """A top-level client identifier is metadata, not an introduction or question."""
-    index, _ = client_metadata(text)
-    return text if index is None else "".join(line for i, line in enumerate(text.splitlines(keepends=True)) if i != index)
+    """A top-level client or compiled marker is metadata, not an introduction or question."""
+    skip = {index for index, line in _preamble(text) if COMPILED_LINE.fullmatch(line)}
+    client_index, _ = client_metadata(text)
+    if client_index is not None:
+        skip.add(client_index)
+    if not skip:
+        return text
+    return "".join(line for index, line in enumerate(text.splitlines(keepends=True)) if index not in skip)
 
 
 def client_path(key: str) -> Path:

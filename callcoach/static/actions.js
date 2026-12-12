@@ -45,10 +45,10 @@
     return first.slice(0, boundary > 60 ? boundary : 111).trimEnd() + "…";
   }
 
-  function renderCarry(context, editable) {
+  function renderCarry(context, editable, hide) {
     const panel = $("carry"), list = $("carry-actions");
     const rows = !context ? [] : editable ? context.prior : context.prior.filter((a) => context.chosen.includes(a.id));
-    panel.hidden = !context?.client || (!editable && rows.length === 0);
+    panel.hidden = hide || !context?.client || (!editable && rows.length === 0);
     if (panel.hidden) {
       if (list.dataset.key) {
         list.replaceChildren();
@@ -109,18 +109,46 @@
     $("client-pick").hidden = live || !s.file || s.state === "save_failed";
     $("last-review").hidden = live || s.state === "saved";
     $("client-prep").hidden = $("client-pick").hidden && $("last-review").hidden;
+    let fileChosen = false;
     if (questionsFile !== s.file && choicesLoaded) {
       questionsFile = s.file;
       select.value = s.actions?.hint || "__unset";
       participant.value = preparation?.participant || s.actions?.participant_hint || "";
+      fileChosen = select.value !== "__unset";
     }
     const confirmed = preparation && preparation.client === select.value
       && (preparation.participant || "") === participant.value.trim();
-    $("confirm-client").disabled = select.value === "__unset" || Boolean(confirmed);
-    $("client-status").textContent = confirmed ? "Confirmed: " + clientName(preparation.client) : "";
-    if ($("client-status").dataset.error) $("client-status").textContent = $("client-status").dataset.error;
+    $("client-status").textContent = $("client-status").dataset.error || "";
     renderHeader(s);
-    renderCarry(confirmed && !live ? preparation : live ? s.actions.current : null, !live);
+    renderCarry(confirmed && !live ? preparation : live ? s.actions.current : null, !live,
+      Boolean(s.actions && s.actions.compiled) && !live);
+    if (fileChosen) prepareClient();
+  }
+
+  let prepRequest = 0;
+  async function prepareClient() {
+    const select = $("client-choice");
+    const name = $("call-participant").value.trim();
+    if (!state) return;
+    if (select.value === "__unset") {
+      renderPrep(state);
+      return;
+    }
+    const prepared = state.actions && state.actions.prepared;
+    if (prepared && prepared.client === select.value && (prepared.participant || "") === name) {
+      renderPrep(state);
+      return;
+    }
+    delete $("client-status").dataset.error;
+    const mark = ++prepRequest;
+    const client = select.value;
+    renderPrep(state);
+    const response = await post("/api/actions/client", {client, participant: name, mark});
+    if (mark !== prepRequest || !state) return;
+    if ($("client-choice").value !== client || $("call-participant").value.trim() !== name) return;
+    if (response.ok) state.actions.prepared = response.result;
+    else $("client-status").dataset.error = response.error || "Could not load open actions. Try again.";
+    renderPrep(state);
   }
 
   function field(label, value, type = "text", className = "") {
@@ -327,20 +355,9 @@
 
   $("client-choice").onchange = () => {
     delete $("client-status").dataset.error;
-    if (state) renderPrep(state);
+    prepareClient();
   };
-  $("confirm-client").onclick = async () => {
-    $("confirm-client").disabled = true;
-    delete $("client-status").dataset.error;
-    const selection = $("client-choice").value;
-    const response = await post("/api/actions/client", {client: selection, participant: $("call-participant").value.trim()});
-    if (!response.ok) $("client-status").dataset.error = response.error || "Could not load open actions. Try again.";
-    if (state) {
-      if (response.ok) state.actions.prepared = response.result;
-      renderPrep(state);
-    }
-  };
-  $("call-participant").oninput = () => { if (state) renderPrep(state); };
+  $("call-participant").oninput = () => prepareClient();
   $("last-review").onclick = () => loadReview();
   $("add-review-action").onclick = () => editSavedAction();
   $("make-preview").onclick = async () => {

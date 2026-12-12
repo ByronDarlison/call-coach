@@ -84,7 +84,8 @@
   .form select, .form input, #call-participant { width: 100%; max-width: 100%; }
   #client-prep { grid-column: 1 / -1; }
   #client-pick { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 10px 14px; align-items: center; }
-  #client-pick .startrow { grid-column: 1 / -1; }
+  #client-pick #client-status { grid-column: 1 / -1; }
+  #client-status:empty { display: none; }
   #last-review { margin-top: 8px; }
   .startrow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .muted { color: var(--muted); }
@@ -286,10 +287,7 @@
               <select id="client-choice"><option value="__unset">Choose a client</option><option value="">No client</option></select>
               <label for="call-participant">1:1 participant</label>
               <input id="call-participant" class="action-field" maxlength="100">
-              <div class="startrow">
-                <button id="confirm-client" type="button" disabled>Confirm client</button>
-                <span id="client-status" class="action-note" role="status"></span>
-              </div>
+              <span id="client-status" class="action-note" role="status"></span>
             </div>
             <button id="last-review" class="small" type="button">Review latest saved call</button>
           </aside>
@@ -309,7 +307,7 @@
   </div>
   <div class="startrow">
     <button id="start" class="primary" type="button" disabled>Start</button>
-    <span class="muted small">Use headphones. Call Coach never stops a call by itself.</span>
+    <span id="start-note" class="muted small">Use headphones. Call Coach never stops a call by itself.</span>
   </div>
 </div>
 <div id="asknext" aria-live="polite">
@@ -680,6 +678,21 @@ function placeSetup(live) {
   setupInHeader = live;
 }
 
+function clientReady(s) {
+  const prepared = s.actions && s.actions.prepared;
+  if (!prepared) return false;
+  return prepared.client === $("client-choice").value
+    && (prepared.participant || "") === $("call-participant").value.trim();
+}
+
+function startNote(s) {
+  if (!s.questions.length) return "Choose questions first";
+  if ($("client-choice").value === "__unset") return "Choose a client or No client";
+  if (!clientReady(s)) return "Wait for client details to load";
+  if (s.state === "save_failed" || s.state === "starting" || s.state === "stopping") return s.status || "";
+  return "Use headphones. Call Coach never stops a call by itself.";
+}
+
 function renderHeader(s) {
   const live = callIsLive(s);
   document.body.classList.toggle("live", live);
@@ -688,9 +701,8 @@ function renderHeader(s) {
   const named = s.title && s.title !== "Call Coach";
   $("title").textContent = named ? s.title : (live ? "" : "Ready");
   const busy = s.state === "starting" || s.state === "stopping";
-  $("start").disabled = s.running || busy || !s.questions.length || s.state === "save_failed" ||
-      s.actions?.prepared?.client !== $("client-choice").value ||
-      (s.actions?.prepared?.participant || "") !== $("call-participant").value.trim();
+  $("start").disabled = s.running || busy || !s.questions.length || s.state === "save_failed" || !clientReady(s);
+  $("start-note").textContent = startNote(s);
   $("stop").disabled = !(s.running || s.state === "save_failed");
   $("stop").textContent = s.state === "save_failed" ? "Try saving again" : (s.running && stopHint ? "Stop when ready" : "Stop");
   $("stop").classList.toggle("ready", Boolean(s.running && stopHint));
