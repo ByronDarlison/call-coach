@@ -560,13 +560,36 @@ function lineMark(l) {
 }
 function renderLine(l) {
   let p = lineNodes.get(l.id);
-  if (!p) { p = el("p", "line"); lineNodes.set(l.id, p); $("transcript").appendChild(p); }
+  let created = false;
+  if (!p) { p = el("p", "line"); lineNodes.set(l.id, p); $("transcript").appendChild(p); created = true; }
+  const mark = lineMark(l);
+  const stamp = JSON.stringify([l.clock, l.speaker, l.text, l.date_reviews || null, mark]);
+  if (p.dataset.stamp === stamp) return created;
+  p.dataset.stamp = stamp;
   p.replaceChildren(el("span", "clock", l.clock), el("span", `who ${l.speaker === "Them" ? "Them" : "You"}`, l.speaker),
                     document.createTextNode(l.text));
   for (const edit of l.date_reviews || [])
     p.appendChild(el("span", "mark", `Date ${edit.action} by you · ${edit.original} → ${edit.replacement}`));
-  const mark = lineMark(l);
   if (mark) p.appendChild(el("span", `mark ${mark[0]}`, mark[1]));
+  return created;
+}
+function paintPartials(partial) {
+  const partials = $("partials");
+  const key = JSON.stringify(partial || {});
+  if (partials.dataset.stamp === key) return;
+  partials.dataset.stamp = key;
+  partials.replaceChildren();
+  for (const [who, text] of Object.entries(partial || {}))
+    if (text) {
+      const p = el("p", "line partial-line");
+      p.append(el("span", "who " + who, who), document.createTextNode(text));
+      partials.appendChild(p);
+    }
+}
+function scrollToNode(pane, node) {
+  if (!pane || !node) return;
+  const delta = node.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom;
+  if (delta > 0) pane.scrollTop += delta;
 }
 let lastDateReviews = "";
 function renderDateReviews(s) {
@@ -618,13 +641,14 @@ $("history").onclick = async () => {
 function renderTranscript(s) {
   if (s.reset) { lineNodes.clear(); $("transcript").replaceChildren(); }
   const empty = $("transcript").querySelector(".empty"); if (empty && s.lines.length) empty.remove();
-  for (const l of s.lines) renderLine(l);
+  let appended = null;
+  for (const l of s.lines) {
+    if (renderLine(l)) appended = lineNodes.get(l.id);
+  }
   if (!lineNodes.size && !$("transcript").children.length)
     $("transcript").appendChild(el("p", "empty", "The transcript appears here once the call starts."));
-  const partials = $("partials"); partials.replaceChildren();
-  for (const [who, text] of Object.entries(s.partial || {}))
-    if (text) { const p = el("p", "line partial-line"); p.append(el("span", "who " + who, who), document.createTextNode(text)); partials.appendChild(p); }
-  if (following) { const pane = $("transcript-pane"); pane.scrollTop = pane.scrollHeight; }
+  paintPartials(s.partial);
+  if (appended && following) scrollToNode($("transcript-pane"), appended);
 }
 
 // ---------- Ask next, notices, header ----------
@@ -714,6 +738,12 @@ function renderHeader(s) {
   if (s.sends_text_to) extra.push(`Text checked by ${s.sends_text_to}`);
   if (live) extra.push("Use headphones.");
   if (s.running && stopHint) extra.push("Sounds like you are wrapping up. Call Coach will not stop by itself.");
+  if (s.recheck_limit) extra.push(s.recheck_limit);
+  if (s.scoring_limit) extra.push(s.scoring_limit);
+  if (s.stop_pass === "completed") extra.push("Stop pass completed.");
+  else if (s.stop_pass === "failed") extra.push("Stop pass failed.");
+  else if (s.stop_pass === "timed out") extra.push("Stop pass timed out.");
+  else if (s.stop_pass === "limit reached") extra.push("Stop pass limit reached.");
   showBar([text, extra.join(" ")].filter(Boolean).join(" "), s.severity || "info");
   const meta = $("meta");
   meta.replaceChildren();
@@ -795,9 +825,13 @@ function paintBox(focus) {
   note.hidden = !note.textContent;
 }
 
+let lastFocusKey = "";
 function renderFocus(s) {
   const focus = s.focus || {state: "loading", items: [], source: "patterns", no_client: false};
   const live = s.state === "listening" || s.state === "starting" || s.state === "stopping";
+  const key = JSON.stringify([focus, live, s.state]);
+  if (key === lastFocusKey) return;
+  lastFocusKey = key;
   $("focus-strip").hidden = !live;
   $("focus-box").hidden = live;
   paintStrip(focus);
@@ -806,6 +840,7 @@ function renderFocus(s) {
 
 let stopHint = false;
 function render(s) {
+  if (s.reset) lastFocusKey = "";
   if (s.reset || !state) state = s; else state = Object.assign(state, s);
   if (s.lines && s.lines.some((l) => l.wrap_up_candidate)) stopHint = true;
   if (s.reset) stopHint = false;
@@ -820,6 +855,12 @@ function connect() {
   const source = new EventSource("/events");
   source.onopen = () => { lastMessageAt = Date.now(); };
   source.onmessage = (e) => { lastMessageAt = Date.now(); render(JSON.parse(e.data)); };
+  source.addEventListener("partial", (e) => {
+    lastMessageAt = Date.now();
+    const data = JSON.parse(e.data);
+    if (state) state.partial = data.partial;
+    paintPartials(data.partial);
+  });
   source.addEventListener("heartbeat", () => { lastMessageAt = Date.now(); });
   source.onerror = async () => {
     source.close();
@@ -843,7 +884,11 @@ $("transcript-pane").addEventListener("scroll", () => {
   following = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 12;
   $("live").style.display = following ? "none" : "block";
 });
-$("live").onclick = () => { following = true; const pane = $("transcript-pane"); pane.scrollTop = pane.scrollHeight; $("live").style.display = "none"; };
+$("live").onclick = () => {
+  following = true;
+  scrollToNode($("transcript-pane"), $("transcript").lastElementChild);
+  $("live").style.display = "none";
+};
 
 function showPane(which) {
   const transcript = which === "transcript";
@@ -852,10 +897,7 @@ function showPane(which) {
   $("tab-transcript").classList.toggle("on", transcript);
   $("tab-questions").setAttribute("aria-selected", transcript ? "false" : "true");
   $("tab-transcript").setAttribute("aria-selected", transcript ? "true" : "false");
-  if (transcript && following) {
-    const pane = $("transcript-pane");
-    pane.scrollTop = pane.scrollHeight;
-  }
+  if (transcript && following) scrollToNode($("transcript-pane"), $("transcript").lastElementChild);
 }
 $("tab-questions").onclick = () => showPane("questions");
 $("tab-transcript").onclick = () => showPane("transcript");

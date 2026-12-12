@@ -205,7 +205,7 @@ class ReconsiderTests(ReconsiderFixture):
         async def slow(*args):
             await asyncio.sleep(10)
         self.checker.contradiction = slow
-        self.assertIn('incomplete', await app.final_scores(timeout=.001))
+        self.assertIn('timed out', await app.final_scores(timeout=.001))
         self.assertTrue(self.q.answered)
 
 class ReconsiderEdgeTests(ReconsiderFixture):

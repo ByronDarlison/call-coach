@@ -65,6 +65,7 @@ ALLOW = (
     r"^(COUNT|REQ) [a-z_]{1,32}=\d{1,9}( [a-z_]{1,32}=\d{1,12})*$",
     r"^USAGE attempts=\d+ requests=\d+ failed=\d+ missing_usage=\d+ input_tokens=\d+ est_usd=\d+\.\d{4}$",
     r"^(GATE [a-z0-9_]{1,32}|RESULT) (PASS|FAIL|ABORT|ERROR)( class=[A-Za-z]{1,40})?$",
+    r"^STOP state=(completed|failed|timed_out|limit_reached|running)$",
     r"^TRACE q=\d{1,3} i=\d{1,4} win=\d{1,3} len=\d{1,4} phase=(live|stop) "
     r"scope=(\d\.\d\d|na) answered=(\d\.\d\d|na) p0=(\d\.\d\d|na) "
     r"branch=(scope_gate|parts|whole|none)$",
@@ -541,6 +542,21 @@ def _emit_reqs(jev) -> None:
         emit(f"REQ {_req_name(purpose)}={int(count)}")
 
 
+def _emit_stop(app) -> None:
+    """Whether a Jev ceiling was reached, and how the Stop pass ended."""
+    raw = getattr(app.session, "stop_pass", None) or "completed"
+    token = {
+        "completed": "completed",
+        "failed": "failed",
+        "timed out": "timed_out",
+        "limit reached": "limit_reached",
+        "running": "running",
+    }.get(raw, "completed")
+    limited = 1 if getattr(app.session, "scoring_limit", None) else 0
+    emit(f"COUNT limit_reached={limited}")
+    emit(f"STOP state={token}")
+
+
 def _file_count(folder: str | None) -> int:
     if not folder or not os.path.isdir(folder):
         return 0
@@ -570,6 +586,7 @@ def _trace(app, traced: int | None, **kwargs):
 async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
     from callcoach.questions import Question
     from callcoach import jev as jevmod
+    from callcoach.jev import ScoringLimited
     session = app.session = app.Session()
     session.state = "listening"
     session.planned_minutes = planned
@@ -609,12 +626,18 @@ async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
             session.lines.append(line)
             session.replay_clock = float(line.get("start") or 0)
             before = session.next_item()
-            await app.review_line(line)
+            try:
+                await app.review_line(line)
+            except ScoringLimited as limited:
+                app.note_scoring_limit(limited)
             if line["speaker"] == "You" and app.generic_turn(line.get("text") or "") and line.get("asked"):
                 generic[_asked_bucket(app, line.get("asked"))] += 1
             app.maybe_closing_nudge()
             if session.replay_clock - last_score >= app.JEV_EVERY:
-                await app.score_pass(now=session.replay_clock)
+                try:
+                    await app.score_pass(now=session.replay_clock)
+                except ScoringLimited as limited:
+                    app.note_scoring_limit(limited)
                 last_score = session.replay_clock
             nxt, by = session.next_item()
             if session.closing_guard_active() and nxt is not None and session.in_guarded_closing(nxt):
@@ -625,7 +648,12 @@ async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
                 badge = current[1] if current[1] in ("ai", "jev", "early", "back", "order", "closing_wait") else "none"
                 emit(f"ASKNEXT t={_clock(session.replay_clock)} q={number} by={badge}")
                 previous = current
-        await app.final_scores(app.FINAL_SECONDS)
+        try:
+            await app.final_scores(app.FINAL_SECONDS)
+        except ScoringLimited as limited:
+            app.note_scoring_limit(limited)
+            if limited.kind != "contradiction":
+                app.session.stop_pass = "limit reached"
     finally:
         jevmod.trace = None
     return {"generic": generic, "closing_before": closing_before, "settings_loaded": loaded}
@@ -779,6 +807,7 @@ def main(argv: list[str] | None = None) -> int:
         _emit_ticks(app)
         _emit_open(app)
         emit(f"COUNT settings_loaded={stats.get('settings_loaded', 0)}")
+        _emit_stop(app)
         _emit_reqs(app.jev)
         for question in app.session.questions:
             emit(_question_line(app, question))
