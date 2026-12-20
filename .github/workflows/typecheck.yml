@@ -31,7 +31,7 @@ jobs:
       - name: Install pinned type checkers
         run: |
           python3 -m pip install mypy==2.5.0 pytest==8.4.2 -r requirements.lock
-          npm install --no-save --no-package-lock typescript@7.1.2 @types/node@22.20.8
+          npm install --no-save --no-package-lock typescript@7.1.2
           # The standard linters have a separate locked Node package.
           if [ -f lint/package-lock.json ]; then npm ci --prefix lint; fi
 

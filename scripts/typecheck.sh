@@ -29,7 +29,7 @@ def pinned_tool(name, version):
     if name == "tsc":
         binary = root / "node_modules" / ".bin" / name
         if not binary.is_file():
-            raise RuntimeError(f"{name} is missing. Install typescript@7.1.2 and @types/node@22.20.8 in the repository root.")
+            raise RuntimeError(f"{name} is missing. Install typescript@7.1.2 in the repository root.")
         command = [str(binary)]
     elif shutil.which(name):
         command = [name]
@@ -56,7 +56,7 @@ def tracked_sources():
         path = Path(filename)
         if path.suffix in {".py", ".pyi"}:
             python.append(filename)
-        elif path.suffix in {".js", ".mjs", ".cjs", ".ts"}:
+        elif path.suffix in {".js", ".mjs", ".cjs", ".ts", ".tsx"}:
             javascript.append(filename)
     return python, javascript
 
@@ -215,7 +215,7 @@ def reconcile_baseline(python, javascript):
             or count <= 0
             or not entry["reason"].strip()
             or not re.fullmatch(
-                r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+#[1-9]\d*", entry["issue"]
+                r"ByronDarlison/call-coach#[1-9]\d*", entry["issue"]
             )
             or expiry.isoformat() != entry["expires"]
             or expiry > date(2027, 3, 31)
