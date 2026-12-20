@@ -1,6 +1,6 @@
 # ai-config #2527 and software-engine #782.
-# GitHub runs this from the pull request's base branch, so main's copy decides
-# pull requests into main and a pull request cannot edit the copy that judges it.
+# GitHub runs pull_request_target from the base repository's default branch,
+# so a pull request cannot edit the workflow that judges it.
 # Changes to .github/, .gitleaks.toml or .gitleaksignore need the label
 # guarded-change-approved added by ByronDarlison after the latest push.
 name: Guarded files
@@ -175,10 +175,10 @@ jobs:
                   return {field: approval[field] for field in ("id", "event", "actor", "created_at")}
 
               def remove_stale_approval(approval, pushed_at):
+                  live_pull()
                   current = latest_approval_event()
                   if current != approval or timestamp(current["created_at"]) > pushed_at:
                       fail("Approval changed while it was checked; the newer run decides.")
-                  live_pull()
                   request(f"{API}{issue}/labels/{LABEL}", method="DELETE")
 
               before = live_pull()
@@ -217,15 +217,15 @@ jobs:
                           paths.add(path)
                           categories.update(matched)
               if not paths:
-                  if has_label():
-                      approval = latest_approval_event()
-                      if approval is not None and approval["event"] == "labeled":
-                          try:
+                  try:
+                      if has_label():
+                          approval = latest_approval_event()
+                          if approval is not None and approval["event"] == "labeled":
                               pushed_at = latest_push_time()
-                          except (SystemExit, KeyError, TypeError, ValueError, AttributeError, OverflowError):
-                              pushed_at = None
-                          if pushed_at is not None and timestamp(approval["created_at"]) <= pushed_at:
-                              remove_stale_approval(approval, pushed_at)
+                              if pushed_at is not None and timestamp(approval["created_at"]) <= pushed_at:
+                                  remove_stale_approval(approval, pushed_at)
+                  except (SystemExit, KeyError, TypeError, ValueError, AttributeError, OverflowError):
+                      pass
                   print("0 guarded paths changed.")
                   return
 
@@ -248,11 +248,11 @@ jobs:
               if (approval["actor"] or {}).get("login") != BYRON:
                   fail(f"The latest {LABEL} label must be added by ByronDarlison.")
 
+              live_pull()
               if not has_label():
                   fail("The approval label was removed while it was checked.")
               if latest_approval_event() != approval:
                   fail("Approval changed while it was checked; the newer run decides.")
-              live_pull()
               print("Guarded change approved by ByronDarlison.")
 
           if __name__ == "__main__":
