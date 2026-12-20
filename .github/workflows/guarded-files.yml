@@ -1,5 +1,6 @@
 # ai-config #2527 and software-engine #782.
-# GitHub runs this from main, so a pull request cannot edit the guard that judges it.
+# GitHub runs this from the pull request's base branch, so main's copy decides
+# pull requests into main and a pull request cannot edit the copy that judges it.
 # Changes to .github/, .gitleaks.toml or .gitleaksignore need the label
 # guarded-change-approved added by ByronDarlison after the latest push.
 name: Guarded files
@@ -138,6 +139,48 @@ jobs:
                   labels = list(pages(f"{issue}/labels?per_page=100"))
                   return any(label["name"] == LABEL for label in labels)
 
+              def latest_push_time():
+                  ref = "refs/heads/" + os.environ["HEAD_REF"]
+                  query = urlencode({"ref": ref, "per_page": 100, "direction": "desc"})
+                  for attempt in range(3):
+                      activity = [
+                          entry for entry in pages(f"/repos/{head_repo}/activity?{query}", max_pages=5)
+                          if entry["ref"] == ref
+                      ]
+                      push = max(
+                          activity,
+                          key=lambda entry: timestamp(entry["timestamp"]),
+                          default=None,
+                      )
+                      if push is not None and all(
+                          entry["after"] == head for entry in activity
+                          if timestamp(entry["timestamp"]) == timestamp(push["timestamp"])
+                      ):
+                          return timestamp(push["timestamp"])
+                      if attempt < 2:
+                          time.sleep(10)
+                  return None
+
+              def latest_approval_event():
+                  approval = max(
+                      (event for event in pages(f"{issue}/events?per_page=100")
+                       if event["event"] in ("labeled", "unlabeled") and event["label"]["name"] == LABEL),
+                      key=lambda event: (timestamp(event["created_at"]), event["id"]),
+                      default=None,
+                  )
+                  if approval is None:
+                      return None
+                  if type(approval["id"]) is not int or approval["id"] <= 0:
+                      fail("Invalid GitHub event or API data.")
+                  return {field: approval[field] for field in ("id", "event", "actor", "created_at")}
+
+              def remove_stale_approval(approval, pushed_at):
+                  current = latest_approval_event()
+                  if current != approval or timestamp(current["created_at"]) > pushed_at:
+                      fail("Approval changed while it was checked; the newer run decides.")
+                  live_pull()
+                  request(f"{API}{issue}/labels/{LABEL}", method="DELETE")
+
               before = live_pull()
               files = list(pages(f"{pull}/files?per_page=100"))
               after = live_pull()
@@ -174,6 +217,15 @@ jobs:
                           paths.add(path)
                           categories.update(matched)
               if not paths:
+                  if has_label():
+                      approval = latest_approval_event()
+                      if approval is not None and approval["event"] == "labeled":
+                          try:
+                              pushed_at = latest_push_time()
+                          except (SystemExit, KeyError, TypeError, ValueError, AttributeError, OverflowError):
+                              pushed_at = None
+                          if pushed_at is not None and timestamp(approval["created_at"]) <= pushed_at:
+                              remove_stale_approval(approval, pushed_at)
                   print("0 guarded paths changed.")
                   return
 
@@ -183,45 +235,23 @@ jobs:
               if not has_label():
                   fail(f"ByronDarlison must add {LABEL} after the approved Work Card covers the change.")
 
-              ref = "refs/heads/" + os.environ["HEAD_REF"]
-              query = urlencode({"ref": ref, "per_page": 100})
-              for attempt in range(3):
-                  activity = [
-                      entry for entry in pages(f"/repos/{repo}/activity?{query}", max_pages=5)
-                      if entry["ref"] == ref
-                  ]
-                  push = max(
-                      activity,
-                      key=lambda entry: timestamp(entry["timestamp"]),
-                      default=None,
-                  )
-                  if push is not None and all(
-                      entry["after"] == head for entry in activity
-                      if timestamp(entry["timestamp"]) == timestamp(push["timestamp"])
-                  ):
-                      break
-                  if attempt < 2:
-                      time.sleep(10)
-              else:
+              pushed_at = latest_push_time()
+              if pushed_at is None:
                   fail("Cannot confirm when the head was pushed.")
 
-              approval = max(
-                  (event for event in pages(f"{issue}/events?per_page=100")
-                   if event["event"] in ("labeled", "unlabeled") and event["label"]["name"] == LABEL),
-                  key=lambda event: (timestamp(event["created_at"]), event["id"]),
-                  default=None,
-              )
+              approval = latest_approval_event()
               if approval is None or approval["event"] != "labeled":
                   fail(f"The latest {LABEL} label must be added by ByronDarlison.")
-              if timestamp(approval["created_at"]) <= timestamp(push["timestamp"]):
-                  live_pull()
-                  request(f"{API}{issue}/labels/{LABEL}", method="DELETE")
+              if timestamp(approval["created_at"]) <= pushed_at:
+                  remove_stale_approval(approval, pushed_at)
                   fail("A new push needs a fresh approval label.")
               if (approval["actor"] or {}).get("login") != BYRON:
                   fail(f"The latest {LABEL} label must be added by ByronDarlison.")
 
               if not has_label():
                   fail("The approval label was removed while it was checked.")
+              if latest_approval_event() != approval:
+                  fail("Approval changed while it was checked; the newer run decides.")
               live_pull()
               print("Guarded change approved by ByronDarlison.")
 
