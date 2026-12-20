@@ -1,0 +1,12 @@
+{
+  "name": "standard-linters",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "eslint": "9.39.5",
+    "globals": "17.15.0",
+    "prettier": "3.10.3"
+  }
+}
