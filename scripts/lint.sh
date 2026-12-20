@@ -54,7 +54,6 @@ def tracked_sources():
         rb"^#!\s*(?:\S*/)?(?:env\s+(?:-S\s+)?(?:\S*/)?)?(?:sh|bash)(?:\s|$)"
     )
     files = set(os.fsdecode(result.stdout).split("\0")) - {""}
-    files.update(['lint/eslint.config.mjs', 'scripts/lint.sh', 'tests/lint/test_lint_planted_faults.py'])
     for filename in sorted(files):
         path = Path(filename)
         if path.is_symlink():

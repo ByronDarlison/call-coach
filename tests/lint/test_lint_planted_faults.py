@@ -10,18 +10,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-LINT_FILES = {
-    ".github/workflows/lint.yml",
-    ".prettierignore",
-    "lint-baseline.json",
-    "lint/.gitignore",
-    "lint/eslint.config.mjs",
-    "lint/package-lock.json",
-    "lint/package.json",
-    "ruff.toml",
-    "scripts/lint.sh",
-    "tests/lint/test_lint_planted_faults.py",
-}
 
 
 @pytest.fixture
@@ -41,8 +29,6 @@ def lint_copy(tmp_path):
 
     listed = subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=ROOT)
     files = set(os.fsdecode(listed).split("\0")) - {""}
-    # Also include the new lint files during the developer's pre-commit proof.
-    files.update(LINT_FILES)
     for filename in sorted(files):
         target = tmp_path / filename
         target.parent.mkdir(parents=True, exist_ok=True)
