@@ -1,0 +1,389 @@
+[
+  {
+    "tool": "mypy",
+    "file": "callcoach/app.py",
+    "code": "arg-type",
+    "count": 9,
+    "reason": "Argument 1 to \"date_reviews\" has incompatible type \"list[dict[Any, Any]] | None\"; expected \"list[dict[Any, Any]]\". Argument 1 to \"_accept_distant\" has incompatible type \"str | Any | None\"; expected \"str\". Argument 2 to \"score_outside\" has incompatible type \"str | None\"; expected \"str\". Argument 1 to \"float\" has incompatible type \"float | None\"; expected \"str | Buffer | SupportsFloat | SupportsIndex\" (4 occurrences). Argument 1 to \"load_questions\" has incompatible type \"Path | None\"; expected \"Path\". Argument 1 to \"_refresh_early_offers\" has incompatible type \"list[Question]\"; expected \"list[Item]\".",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/app.py",
+    "code": "assignment",
+    "count": 11,
+    "reason": "Incompatible types in assignment (expression has type \"object\", variable has type \"dict[Any, Any]\") (2 occurrences). Incompatible types in assignment (expression has type \"Callable[[Item, str, Any, Any, Any, Any, Any], int]\", variable has type \"None\"). Incompatible types in assignment (expression has type \"Callable[[Item, str, Any, Any, Any, Any], int | None]\", variable has type \"None\"). Incompatible types in assignment (expression has type \"Callable[[int], ScoringEvent | None]\", variable has type \"None\"). Incompatible types in assignment (expression has type \"int\", target has type \"dict[Any, Any]\") (2 occurrences). Incompatible types in assignment (expression has type \"Any | None\", variable has type \"int\"). Incompatible types in assignment (expression has type \"Any | None\", variable has type \"str\"). Incompatible types in assignment (expression has type \"str\", variable has type \"Request[State]\"). Incompatible types in assignment (expression has type \"Path | None\", variable has type \"Path\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/app.py",
+    "code": "attr-defined",
+    "count": 60,
+    "reason": "\"Item\" has no attribute \"key\" (42 occurrences). \"Item\" has no attribute \"parent_number\" (2 occurrences). \"object\" has no attribute \"get\" (9 occurrences). \"object\" has no attribute \"setdefault\" (2 occurrences). \"object\" has no attribute \"__iter__\"; maybe \"__dir__\" or \"__str__\"? (not iterable). \"object\" has no attribute \"__delitem__\". \"object\" has no attribute \"add\". \"Session\" has no attribute \"final_jobs\" (2 occurrences).",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/app.py",
+    "code": "call-overload",
+    "count": 2,
+    "reason": "No overload variant of \"set\" matches argument type \"object\". No overload variant of \"dict\" matches argument type \"object\".",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/app.py",
+    "code": "index",
+    "count": 4,
+    "reason": "Unsupported target for indexed assignment (\"object\") (4 occurrences).",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/app.py",
+    "code": "operator",
+    "count": 3,
+    "reason": "Unsupported operand types for - (\"float\" and \"object\"). Unsupported right operand type for in (\"object\"). Unsupported operand types for < (\"int\" and \"None\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/app.py",
+    "code": "return-value",
+    "count": 3,
+    "reason": "Incompatible return value type (got \"list[tuple[int, Any, int]]\", expected \"list[tuple[int, int, int | None]]\"). Incompatible return value type (got \"Item\", expected \"Followup\") (2 occurrences).",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/app.py",
+    "code": "union-attr",
+    "count": 13,
+    "reason": "Item \"None\" of \"JevClient | None\" has no attribute \"matching_groups\". Item \"None\" of \"JevClient | None\" has no attribute \"check_interviewer_turn\". Item \"None\" of \"JevClient | None\" has no attribute \"which_of\". Item \"None\" of \"LineCheck | Any | None\" has no attribute \"match\" (3 occurrences). Item \"None\" of \"LineCheck | Any | None\" has no attribute \"is_question\". Item \"None\" of \"LineCheck | Any | None\" has no attribute \"match_score\". Item \"None\" of \"JevClient | None\" has no attribute \"restates\". Item \"None\" of \"JevClient | None\" has no attribute \"score\" (2 occurrences). Item \"None\" of \"dict[Any, Any] | None\" has no attribute \"get\" (2 occurrences).",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/app.py",
+    "code": "var-annotated",
+    "count": 2,
+    "reason": "Need type annotation for \"found\" (hint: \"found: list[<type>] = ...\"). Need type annotation for \"current\" (hint: \"current: list[<type>] = ...\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/audio.py",
+    "code": "arg-type",
+    "count": 1,
+    "reason": "Argument 1 to \"put_nowait\" of \"Queue\" has incompatible type \"tuple[int, array[float], float, float, bool, float]\"; expected \"tuple[array[Any], float, float, bool, float]\".",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/audio.py",
+    "code": "misc",
+    "count": 1,
+    "reason": "Need more than 5 values to unpack (6 expected).",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/cli.py",
+    "code": "assignment",
+    "count": 2,
+    "reason": "Incompatible types in assignment (expression has type \"int\", target has type \"bool\"). Incompatible types in assignment (expression has type \"str\", target has type \"bool\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/cli.py",
+    "code": "union-attr",
+    "count": 4,
+    "reason": "Item \"ImageContent\" of \"TextContent | ImageContent | AudioContent | ResourceLink | EmbeddedResource\" has no attribute \"text\". Item \"AudioContent\" of \"TextContent | ImageContent | AudioContent | ResourceLink | EmbeddedResource\" has no attribute \"text\". Item \"ResourceLink\" of \"TextContent | ImageContent | AudioContent | ResourceLink | EmbeddedResource\" has no attribute \"text\". Item \"EmbeddedResource\" of \"TextContent | ImageContent | AudioContent | ResourceLink | EmbeddedResource\" has no attribute \"text\".",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/closeout.py",
+    "code": "var-annotated",
+    "count": 1,
+    "reason": "Need type annotation for \"evidence_ids\" (hint: \"evidence_ids: set[<type>] = ...\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/commitments.py",
+    "code": "return-value",
+    "count": 1,
+    "reason": "Incompatible return value type (got \"list[tuple[dict[Any, Any], str, None]]\", expected \"list[tuple[dict[Any, Any], str, int | None]]\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/doctor.py",
+    "code": "union-attr",
+    "count": 1,
+    "reason": "Item \"None\" of \"IO[bytes] | None\" has no attribute \"fileno\".",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/jev.py",
+    "code": "index",
+    "count": 1,
+    "reason": "Value of type \"Any | dict[Any, Any] | None\" is not indexable.",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/jev.py",
+    "code": "no-redef",
+    "count": 1,
+    "reason": "Name \"out\" already defined on line 442.",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/jev.py",
+    "code": "union-attr",
+    "count": 3,
+    "reason": "Item \"None\" of \"Any | dict[Any, Any] | None\" has no attribute \"get\". Item \"None\" of \"Any | None\" has no attribute \"replace\" (2 occurrences).",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/jev.py",
+    "code": "var-annotated",
+    "count": 3,
+    "reason": "Need type annotation for \"tail\" (hint: \"tail: list[<type>] = ...\"). Need type annotation for \"current\" (hint: \"current: dict[<type>, <type>] = ...\"). Need type annotation for \"current\" (hint: \"current: list[<type>] = ...\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/livetest.py",
+    "code": "arg-type",
+    "count": 3,
+    "reason": "Argument 1 to \"int\" has incompatible type \"Any | None\"; expected \"str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc\". Argument 5 to \"step_line\" has incompatible type \"str | None\"; expected \"str\". Argument 6 to \"step_line\" has incompatible type \"str | None\"; expected \"str\".",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/livetest.py",
+    "code": "assignment",
+    "count": 2,
+    "reason": "Incompatible types in assignment (expression has type \"_AsyncGeneratorContextManager[tuple[MemoryObjectReceiveStream[SessionMessage | Exception], MemoryObjectSendStream[SessionMessage], Callable[[], str | None]], None]\", variable has type \"None\"). Incompatible types in assignment (expression has type \"ClientSession\", variable has type \"None\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/livetest.py",
+    "code": "attr-defined",
+    "count": 5,
+    "reason": "\"None\" has no attribute \"call_tool\". \"None\" has no attribute \"__aenter__\" (2 occurrences). \"None\" has no attribute \"__aexit__\" (2 occurrences).",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/questions.py",
+    "code": "attr-defined",
+    "count": 1,
+    "reason": "\"Item\" has no attribute \"key\".",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/questions.py",
+    "code": "var-annotated",
+    "count": 3,
+    "reason": "Need type annotation for \"scope_blocked_revs\" (hint: \"scope_blocked_revs: dict[<type>, <type>] = ...\"). Need type annotation for \"window_revs\" (hint: \"window_revs: dict[<type>, <type>] = ...\"). Need type annotation for \"intro\" (hint: \"intro: list[<type>] = ...\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/review.py",
+    "code": "assignment",
+    "count": 1,
+    "reason": "Incompatible types in assignment (expression has type \"bool | set[date]\", variable has type \"bool\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/review.py",
+    "code": "index",
+    "count": 1,
+    "reason": "Value of type \"Match[str] | None\" is not indexable.",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/review.py",
+    "code": "var-annotated",
+    "count": 2,
+    "reason": "Need type annotation for \"seen\" (hint: \"seen: dict[<type>, <type>] = ...\"). Need type annotation for \"by_day\" (hint: \"by_day: dict[<type>, <type>] = ...\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/score.py",
+    "code": "arg-type",
+    "count": 4,
+    "reason": "Argument 1 to \"int\" has incompatible type \"int | None\"; expected \"str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc\". Argument 2 to \"_off_target\" has incompatible type \"int | None\"; expected \"int\". Argument 2 to \"client_label\" has incompatible type \"Any | str | None\"; expected \"str\". Argument 2 to \"scorecard_path\" has incompatible type \"Any | str | None\"; expected \"str\".",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/score.py",
+    "code": "operator",
+    "count": 1,
+    "reason": "Unsupported operand types for // (\"None\" and \"int\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "callcoach/score.py",
+    "code": "var-annotated",
+    "count": 2,
+    "reason": "Need type annotation for \"review\". Need type annotation for \"empty\".",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "scripts/replay_call.py",
+    "code": "assignment",
+    "count": 1,
+    "reason": "Incompatible types in assignment (expression has type \"def <lambda>(**kwargs: Any) -> Any\", variable has type \"None\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "scripts/replay_call.py",
+    "code": "union-attr",
+    "count": 2,
+    "reason": "Item \"None\" of \"Any | dict[Any, Any] | None\" has no attribute \"get\" (2 occurrences).",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "scripts/replay_call.py",
+    "code": "var-annotated",
+    "count": 1,
+    "reason": "Need type annotation for \"by_purpose\" (hint: \"by_purpose: dict[<type>, <type>] = ...\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "scripts/scoring_differential.py",
+    "code": "import-not-found",
+    "count": 1,
+    "reason": "Cannot find implementation or library stub for module named \"scoring_scenarios\".",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "tests/test_live.py",
+    "code": "arg-type",
+    "count": 4,
+    "reason": "Argument 1 to \"append\" of \"list\" has incompatible type \"None\"; expected \"str\". Argument 1 to \"call_dir\" has incompatible type \"None\"; expected \"str\". Argument 1 to \"Path\" has incompatible type \"None\"; expected \"str | PathLike[str]\" (2 occurrences).",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "tests/test_live.py",
+    "code": "assignment",
+    "count": 3,
+    "reason": "Incompatible types in assignment (expression has type \"int | None\", variable has type \"None\"). Incompatible types in assignment (expression has type \"str\", variable has type \"None\"). Incompatible types in assignment (expression has type \"int\", variable has type \"None\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "tests/test_live.py",
+    "code": "attr-defined",
+    "count": 4,
+    "reason": "\"FakeSay\" has no attribute \"service\" (2 occurrences). \"FakeSpeaker\" has no attribute \"service\" (2 occurrences).",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "tests/test_live.py",
+    "code": "index",
+    "count": 1,
+    "reason": "Value of type \"dict[Any, Any] | None\" is not indexable.",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "mypy",
+    "file": "tests/test_scoring_cache.py",
+    "code": "assignment",
+    "count": 1,
+    "reason": "Incompatible types in assignment (expression has type \"Scripted\", variable has type \"JevClient | None\").",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "tsc",
+    "file": "callcoach/static/actions.js",
+    "code": "TS2304",
+    "count": 59,
+    "reason": "Cannot find name 'el' (36 occurrences). Cannot find name 'state' (13 occurrences). Cannot find name 'post' (9 occurrences). Cannot find name 'renderHeader'.",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "tsc",
+    "file": "callcoach/static/actions.js",
+    "code": "TS2339",
+    "count": 2,
+    "reason": "Property 'renderCallActions' does not exist on type 'Window & typeof globalThis' (2 occurrences).",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  },
+  {
+    "tool": "tsc",
+    "file": "callcoach/static/actions.js",
+    "code": "TS2592",
+    "count": 67,
+    "reason": "Cannot find name '$'. Do you need to install type definitions for jQuery? Try `npm i --save-dev @types/jquery` and then add 'jquery' to the types field in your tsconfig (67 occurrences).",
+    "issue": "ByronDarlison/call-coach#41",
+    "expires": "2027-03-31"
+  }
+]
