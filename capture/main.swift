@@ -12,6 +12,7 @@
 // --mic <id>           capture this microphone instead of the system default
 // --app <bundle id>    capture only this app's audio (for example us.zoom.xos) instead of all system sound
 // --no-mic             capture the call audio only
+// --allow-missing-mic  recover call audio even if the requested microphone is disconnected
 
 import AVFoundation
 import Foundation
@@ -77,8 +78,65 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let systemConverter = Converter()
     private let micConverter = Converter()
     private let sampleQueue = DispatchQueue(label: "cc-capture.samples")
+    private let micQueue = DispatchQueue(label: "cc-capture.microphone")
+    // Read only AVFoundation's audio-device inventory. Never enumerate ScreenCaptureKit content
+    // from a second process to discover a returning microphone.
+    private let micDiscovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external],
+                                                                mediaType: .audio, position: .unspecified)
+    private var micAvailable: Bool? = nil
+    private var micConfigured = false
+    private var micMonitor: DispatchSourceTimer?
+    private var micObservers: [NSObjectProtocol] = []
+
+    private func microphoneAvailable() -> Bool {
+        if let micID {
+            return micDiscovery.devices.contains { $0.uniqueID == micID && $0.isConnected }
+        }
+        return AVCaptureDevice.default(for: .audio)?.isConnected == true
+    }
+
+    // All mutable microphone state is accessed on the serial sample queue. Missing microphones
+    // never cause this helper to exit, and an unexpected fallback cannot be emitted as the chosen mic.
+    private func checkMicrophone() {
+        let available = microphoneAvailable()
+        sampleQueue.async { [weak self] in self?.applyMicrophoneAvailability(available) }
+    }
+
+    private func applyMicrophoneAvailability(_ available: Bool) {
+        // An initial system-default capture can work even when AVFoundation has no named default.
+        // Leave that initial capture alone until AVFoundation has identified an actual input.
+        if micAvailable == nil && !available { return }
+        if available == micAvailable { return }
+        let wasAbsent = micAvailable == false
+        micAvailable = available
+        if available {
+            if wasAbsent { log("microphone available") }
+        } else {
+            micConfigured = false
+            log("microphone unavailable")
+        }
+    }
+
+    private func monitorMicrophone() {
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            let observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                guard let self else { return }
+                self.micQueue.async { self.checkMicrophone() }
+            }
+            micObservers.append(observer)
+        }
+        // The default can also change without a physical connect/disconnect notification.
+        let timer = DispatchSource.makeTimerSource(queue: micQueue)
+        timer.schedule(deadline: .now(), repeating: 1)
+        timer.setEventHandler { [weak self] in self?.checkMicrophone() }
+        micMonitor = timer
+        timer.resume()
+    }
 
     func start() async throws {
+        if useMic, micID != nil, !allowMissingMic, !microphoneAvailable() {
+            throw NSError(domain: "cc-capture", code: 4, userInfo: [NSLocalizedDescriptionKey: "the chosen microphone is not connected"])
+        }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first else {
             throw NSError(domain: "cc-capture", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display found"])
@@ -94,8 +152,17 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         let config = SCStreamConfiguration()
         config.capturesAudio = true
-        config.captureMicrophone = useMic
-        if let mic = micID {
+        let available = useMic && microphoneAvailable()
+        // The initial Start still asks ScreenCaptureKit for the system default even if the
+        // device inventory has none. On recovery we can deliberately start with call audio only.
+        let captureMic = useMic && (available || !allowMissingMic)
+        sampleQueue.sync {
+            micAvailable = !available && captureMic ? nil : available
+            micConfigured = captureMic
+        }
+        if useMic && !captureMic { log("microphone unavailable") }
+        config.captureMicrophone = captureMic
+        if captureMic, let mic = micID {
             config.microphoneCaptureDeviceID = mic
         }
         config.excludesCurrentProcessAudio = true
@@ -109,11 +176,12 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: sampleQueue)
-        if useMic {
+        if captureMic {
             try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: sampleQueue)
         }
         try await stream.startCapture()
         self.stream = stream
+        if useMic { monitorMicrophone() }
         log("capturing")
     }
 
@@ -122,7 +190,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .audio || type == .microphone, sampleBuffer.isValid else { return }
+        guard type == .audio || (type == .microphone && micConfigured), sampleBuffer.isValid else { return }
         guard let description = sampleBuffer.formatDescription?.audioStreamBasicDescription else { return }
         var asbd = description
         guard let format = AVAudioFormat(streamDescription: &asbd) else { return }
@@ -147,6 +215,12 @@ func microphones() -> [AVCaptureDevice] {
 }
 
 let arguments = CommandLine.arguments
+#if !DEVICE_HELPER
+if arguments.contains("--list-mics") || arguments.contains("--list-apps") || arguments.contains("--check") {
+    log("Use cc-devices for device lists and permission checks; run scripts/install.sh")
+    exit(2)
+}
+#endif
 if arguments.contains("--list-mics") {
     let defaultID = AVCaptureDevice.default(for: .audio)?.uniqueID
     let list = microphones().map { ["id": $0.uniqueID, "name": $0.localizedName, "default": $0.uniqueID == defaultID] as [String: Any] }
@@ -160,6 +234,7 @@ func value(_ flag: String) -> String? {
 let micID = value("--mic")
 let appID = value("--app")
 let useMic = !arguments.contains("--no-mic")
+let allowMissingMic = arguments.contains("--allow-missing-mic")
 
 func printJSON(_ object: Any) {
     let data = try! JSONSerialization.data(withJSONObject: object)

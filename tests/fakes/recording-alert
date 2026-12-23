@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""A window-free stand-in. A file simulates clicking Hide."""
+import os
+import select
+import sys
+from pathlib import Path
+
+log = Path(os.environ["FAKE_ALERT_LOG"])
+hide = log.with_suffix(".hide")
+
+
+def record(text):
+    with log.open("a") as file:
+        file.write(text + "\n")
+
+
+record("open " + sys.argv[1])
+while True:
+    if hide.exists():
+        hide.unlink()
+        record("hide")
+        break
+    if select.select([sys.stdin], [], [], 0.02)[0] and not sys.stdin.read(1):
+        record("close")
+        break

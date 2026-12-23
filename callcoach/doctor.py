@@ -18,6 +18,7 @@ from array import array
 from pathlib import Path
 
 from . import store
+from .audio import devices_bin, recording_alert_bin
 
 DEFAULT_MODEL = (
     "ggml-large-v3-turbo-q5_0.bin"  # see scripts/install.sh and README "Speech model"
@@ -68,11 +69,11 @@ def _read(fd: int, n: int, deadline: float) -> bytes | None:
     return out
 
 
-def listen(capture_bin: Path, args: list[str], seconds: float = 5.0) -> dict:
+def listen(diagnostic_bin: Path, args: list[str], seconds: float = 5.0) -> dict:
     """Run the helper for a few seconds with the same microphone and app as Start, and measure frames and
     loudness on each channel. Never waits past the deadline, even if the helper sends nothing."""
     proc = subprocess.Popen(
-        [str(capture_bin), *args],
+        [str(diagnostic_bin), *args],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -152,19 +153,33 @@ def run(config: dict, capture_bin: Path, settings: dict | None = None) -> int:
         _line(False, f"Whisper model missing at {model}; run scripts/install.sh")
         problems += 1
 
+    alert = recording_alert_bin(config)
+    alert_ok = alert.is_file() and os.access(alert, os.X_OK)
+    _line(
+        alert_ok,
+        f"Recording alert: {alert}"
+        + ("" if alert_ok else "; missing or not executable, run scripts/install.sh"),
+    )
+    problems += not alert_ok
+
     if not capture_bin.exists():
         _line(False, f"Audio helper missing at {capture_bin}; run scripts/install.sh")
         return 1
     try:
+        diagnostic_bin = devices_bin(config, capture_bin)
+    except RuntimeError as exc:
+        _line(False, str(exc))
+        return 1
+    try:
         check = json.loads(
             subprocess.run(
-                [str(capture_bin), "--check"],
+                [str(diagnostic_bin), "--check"],
                 capture_output=True,
                 timeout=15,
                 check=False,
             ).stdout
         )
-    except (subprocess.TimeoutExpired, ValueError) as exc:
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
         _line(False, f"Audio helper did not answer: {exc}")
         return 1
     screen = check.get("screen_recording")
@@ -193,7 +208,7 @@ def run(config: dict, capture_bin: Path, settings: dict | None = None) -> int:
     try:
         mics = json.loads(
             subprocess.run(
-                [str(capture_bin), "--list-mics"],
+                [str(diagnostic_bin), "--list-mics"],
                 capture_output=True,
                 timeout=10,
                 check=False,
@@ -211,7 +226,7 @@ def run(config: dict, capture_bin: Path, settings: dict | None = None) -> int:
         _line(
             None, f"Microphone Start will use: {chosen['name'] if chosen else default}"
         )
-    except (subprocess.TimeoutExpired, ValueError):
+    except (OSError, subprocess.TimeoutExpired, ValueError):
         _line(False, "Could not list microphones")
         problems += 1
     if settings.get("app"):
@@ -224,7 +239,7 @@ def run(config: dict, capture_bin: Path, settings: dict | None = None) -> int:
         print(
             "\n  Listening for 5 seconds: say a few words, and play some sound if you can…"
         )
-        heard = listen(capture_bin, args)
+        heard = listen(diagnostic_bin, args)
         got_call = heard["call_audio_seconds"] > 3
         got_mic = heard["mic_seconds"] > 3
         _line(

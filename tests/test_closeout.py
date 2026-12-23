@@ -294,6 +294,28 @@ class OwnerCloseoutTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(removed["actions"], [])
         self.assertEqual(self.client_file.read_text(), CLIENT)
 
+    async def test_review_lines_excludes_gap_evidence(self):
+        folder = store.call_dir("20261223-090000-abcdef")
+        record = {
+            "lines": [
+                {
+                    "id": 0,
+                    "clock": "09:00:00",
+                    "speaker": "You",
+                    "text": "Fictional action.",
+                },
+                {
+                    "id": 1,
+                    "clock": "09:00:01",
+                    "speaker": "Recording",
+                    "text": "[Recording was off for about 1 second]",
+                    "gap": True,
+                },
+            ]
+        }
+        store.write_atomic(folder / "results.json", json.dumps(record))
+        self.assertEqual(set(closeout.review_lines(folder.name)), {0})
+
     async def test_stop_detects_commitments_with_owner_and_cited_speech(self):
         call = await self.start(participant="Sam")
         await self.add_line("You", "For example, I'll send a fake estimate by Friday.")

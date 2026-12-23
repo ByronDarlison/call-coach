@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -107,6 +108,31 @@ class OrderTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([l["speaker"] for l in self.s.lines], ["You", "Them"])
 
+    async def test_speech_and_gap_clocks_use_speech_start(self):
+        self.s.started = datetime(2026, 1, 1, 8, 30, 0)
+        await app.commit_segment(Segment("You", "Fictional speech.", 15.2, 16.2))
+        await app.commit_segment(
+            Segment(
+                "Recording",
+                "[Recording was off for about 2 seconds]",
+                17.2,
+                19.2,
+                gap=True,
+            )
+        )
+        self.assertEqual(
+            [line["clock"] for line in self.s.lines], ["08:30:15", "08:30:17"]
+        )
+
+    def test_joinable_line_stops_at_a_gap_even_if_the_prior_line_was_cut(self):
+        self.s.lines = [
+            line(0, "You", "Fictional speech", reviewed=False, cut=True),
+            line(1, "Recording", "[gap]", gap=True),
+        ]
+        self.assertIsNone(
+            app.joinable_line(Segment("You", "More fictional speech", 8.1, 9.0))
+        )
+
     def test_reviews_finishing_out_of_order_do_not_empty_a_stretch(self):
         self.s.lines = [
             line(0, "You", "q1"),
@@ -166,6 +192,7 @@ class LifecycleRaceTests(unittest.IsolatedAsyncioTestCase):
         self.s.questions_path.parent.mkdir(exist_ok=True)
         app.pipeline = SimpleNamespace(
             stop=broken_stop,
+            request_stop=lambda: None,
             pending_start=lambda sp: None,
             speaking=lambda sp: False,
             audio_seconds=lambda: 0.0,
@@ -247,6 +274,22 @@ class EditTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await app.add_question("Why March?", 1)
 
+    async def test_name_correction_ignores_gap_markers(self):
+        s = fresh_session()
+        s.lines = [
+            line(0, "You", "Recording fictional notes."),
+            line(1, "Recording", "[Recording was off for about 1 second]", gap=True),
+        ]
+        try:
+            await app.correct_name("Recording", "Fiction")
+            self.assertEqual(s.lines[0]["text"], "Fiction fictional notes.")
+            self.assertEqual(
+                s.lines[1]["text"], "[Recording was off for about 1 second]"
+            )
+        finally:
+            for task in app.review_tasks.values():
+                task.cancel()
+
     async def test_a_name_fixed_after_stop_updates_both_transcripts(self):
         s = fresh_session()
         s.state, s.started = "listening", __import__("datetime").datetime.now()
@@ -284,7 +327,7 @@ class DoctorTests(unittest.TestCase):
         try:
             started = time.time()
             heard = doctor.listen(
-                Path(__file__).parent / "fakes" / "cc-capture", [], seconds=2
+                Path(__file__).parent / "fakes" / "cc-devices", [], seconds=2
             )
         finally:
             os.environ.pop("FAKE_CAPTURE_MODE")

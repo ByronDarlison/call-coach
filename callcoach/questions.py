@@ -478,6 +478,12 @@ def render_results(
                 f"{indent}- Plan review: {item.plan_review['action']} ({item.plan_review['clock']})"
             )
 
+    gaps = [line for line in transcript or [] if line.get("gap")]
+    if gaps:
+        lines.extend(["## Recording interruptions", ""])
+        lines.extend(f"- ({line['clock']}) {line['text']}" for line in gaps)
+        lines.append("")
+
     section = None
     for q in questions:
         if q.section and q.section != section:
@@ -507,7 +513,10 @@ def render_transcript(title: str, started: datetime, lines_: list[dict]) -> str:
         "",
     ]
     for line in lines_:
-        out.append(f"**{line['speaker']}** ({line['clock']}): {line['text']}")
+        if line.get("gap"):
+            out.append(f"({line['clock']}) {line['text']}")
+        else:
+            out.append(f"**{line['speaker']}** ({line['clock']}): {line['text']}")
         for edit in line.get("date_reviews", []):
             out.append(
                 f"    Date {edit['action']} by {edit['source']}: {edit['original']} → {edit['replacement']}"

@@ -147,7 +147,9 @@ def thresholds(config: dict | None = None) -> dict:
 def turns_json(lines: list[dict], limit: int = EVIDENCE_CHAR_LIMIT) -> str:
     """Encode turns as JSON records. Long evidence is trimmed whole turns at a time, from the middle."""
     records = [
-        {"id": l["id"], "speaker": l["speaker"], "text": l["text"]} for l in lines
+        {"id": l["id"], "speaker": l["speaker"], "text": l["text"]}
+        for l in lines
+        if not l.get("gap")
     ]
     encoded = [json.dumps(r, ensure_ascii=False) for r in records]
     size = [

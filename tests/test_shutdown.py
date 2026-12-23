@@ -43,6 +43,7 @@ class ShutdownTests(unittest.TestCase):
             CALL_COACH_LOG=str(self.tmp / "launch.log"),
             CALL_COACH_ROOT=str(ROOT),
             CALL_COACH_URL="http://127.0.0.1:4806/mcp",
+            FAKE_CAFFEINATE_LOG=str(self.tmp / "display.jsonl"),
             PATH=f"{FAKES}:{os.environ['PATH']}",
         )
 
@@ -107,6 +108,15 @@ class ShutdownTests(unittest.TestCase):
         proc.send_signal(signal.SIGTERM)
         proc.wait(timeout=60)
         self.assertEqual(len(self.saved_calls()), 1)
+        events = [
+            json.loads(line)
+            for line in (self.tmp / "display.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual([e["event"] for e in events], ["start", "exit"])
+        self.assertEqual(events[0]["args"], ["-d", "-w", str(proc.pid)])
+        self.assertEqual(events[0]["pid"], events[1]["pid"])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(events[0]["pid"], 0)
 
     def test_a_coaching_token_cannot_use_owner_tools_over_mcp(self):
         proc = subprocess.Popen(

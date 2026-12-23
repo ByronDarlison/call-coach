@@ -102,3 +102,11 @@ Work Card ByronDarlison/ai-config issue 2126. Base `5a0c3c3`. Each line names th
 ## Gates this session cannot prove
 
 - [ ] Private replay, screenshots at 1280 and 375, keyboard checks, and the installed-copy walkthrough. Those are Delilah's.
+
+## Recording recovery (Work Card 2768)
+
+- [x] Build separate `bin/cc-capture` and `bin/cc-devices` from `capture/main.swift`. Device lists, permissions and doctor recording use the second executable. The authenticated `/api/ping` route checks sign-in. During a call `/api/devices` returns the selected devices without launching a helper.
+- [x] Supervise capture within the existing `Pipeline`. Restart after exit or sustained frame loss, retain the selected devices, back off for at most five seconds and continue until Stop. Wait for three seconds of steady frames before ending an interruption and resetting backoff. When one stream remains silent, keep its warning and the other stream recording. A disconnected microphone is monitored through AVFoundation and restored once it returns. System-default selection stays a default choice.
+- [x] Keep one clock, drain and finalize each helper's buffers before restarting, discard incomplete frames, and record unscored interruption markers in the page, transcript and both results formats. Aggregate repeated losses between transcribed speech, count only missed time and preserve the call clock across sleep.
+- [x] Build `bin/CCRecordingAlert.app`. Open after ten seconds of interruption at a moment when no selected stream is recording, allow Hide, close after three seconds of steady frames on either stream, on Stop or parent exit. Report restart and recovery on the page.
+- [x] Fake lifecycle tests cover device paths, restart, persistent partial loss, repeated refusals, alert lifecycle, truncated frames, Stop during recovery, and unchanged initial Start failure. Regression cases also cover device disconnect and return, system default, partial recovery, unexpected supervisor and callback faults, stable gap delivery, and initial Stop during a hung helper. Real capture and native alert placement require the parent session's manual checks.
