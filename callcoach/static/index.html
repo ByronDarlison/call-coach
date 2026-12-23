@@ -591,6 +591,10 @@ function renderLine(l) {
   const stamp = JSON.stringify([l.clock, l.speaker, l.text, l.date_reviews || null, mark]);
   if (p.dataset.stamp === stamp) return created;
   p.dataset.stamp = stamp;
+  if (l.gap) {
+    p.replaceChildren(el("span", "clock", l.clock), document.createTextNode(l.text));
+    return created;
+  }
   p.replaceChildren(el("span", "clock", l.clock), el("span", `who ${l.speaker === "Them" ? "Them" : "You"}`, l.speaker),
                     document.createTextNode(l.text));
   for (const edit of l.date_reviews || [])
@@ -796,10 +800,11 @@ function renderHeader(s) {
     meta.removeAttribute("aria-label");
   }
   const callState = $("call-state");
+  const restarting = s.health && s.health.capture && s.health.capture.state === "restarting";
   callState.hidden = !live;
   if (live) {
-    callState.classList.toggle("live", s.state === "listening");
-    $("call-state-label").textContent = s.state === "starting" ? "Starting" : s.state === "stopping" ? "Stopping" : "Listening";
+    callState.classList.toggle("live", s.state === "listening" && !restarting);
+    $("call-state-label").textContent = s.state === "starting" ? "Starting" : s.state === "stopping" ? "Stopping" : restarting ? "Restarting" : "Listening";
   }
   $("recording").style.display = s.recording_audio ? "inline" : "none";
   $("recording").textContent = s.recording_audio ? `● Recording audio to ${s.recording_audio}` : "";
@@ -1031,10 +1036,13 @@ function renderScore(s) {
 
 let stopHint = false;
 function render(s) {
+  const hadDevices = Boolean(state && state.devices);
   if (s.reset) { lastFocusKey = ""; scoreStamp = ""; }
   if (s.reset || !state) state = s; else state = Object.assign(state, s);
   if (s.lines && s.lines.some((l) => l.wrap_up_candidate)) stopHint = true;
   if (s.reset) stopHint = false;
+  if (state.devices) renderDevices(state.devices);
+  else if (hadDevices) loadDevices();
   renderNotices(state);
   renderHeader(state); renderOnNow(state); renderAskNext(state); renderFocus(state); renderLiveCounts(state); renderQuestions(state); renderDateReviews(state); renderTranscript(s);
   renderScoreAverage(state); renderScore(state);
@@ -1056,7 +1064,7 @@ function connect() {
   source.addEventListener("heartbeat", () => { lastMessageAt = Date.now(); });
   source.onerror = async () => {
     source.close();
-    const probe = await fetch("/api/devices").catch(() => null);
+    const probe = await fetch("/api/ping", {cache: "no-store"}).catch(() => null);
     if (probe && probe.status === 401) {
       signedIn = false;
       showBar("This page is not signed in. Open Call Coach from its Desktop launcher, or run: call-coach open", "error");
@@ -1097,9 +1105,12 @@ $("tab-transcript").onclick = () => showPane("transcript");
 async function loadDevices() {
   const resp = await fetch("/api/devices").catch(() => null);
   if (!resp || !resp.ok) return;
-  const {mics, mic, apps, app} = await resp.json();
+  const devices = await resp.json();
+  renderDevices((state && state.devices) || devices);
+}
+function renderDevices({mics, mic, apps, app, mic_disabled}) {
   const def = mics.find((m) => m.default);
-  const micSel = $("mic"); micSel.replaceChildren(new Option(`Microphone: system default${def ? ` (${def.name})` : ""}`, ""));
+  const micSel = $("mic"); micSel.replaceChildren(new Option(mic_disabled ? "Microphone: off" : `Microphone: system default${def ? ` (${def.name})` : ""}`, "", false, !mic));
   for (const m of mics) micSel.appendChild(new Option(`Microphone: ${m.name}`, m.id, false, m.id === mic));
   const appSel = $("app"); appSel.replaceChildren(new Option("Call audio: all system sound", ""));
   const likely = /zoom|teams|meet|webex|chrome|safari|arc|edge|firefox|facetime|slack|discord|whatsapp/i;

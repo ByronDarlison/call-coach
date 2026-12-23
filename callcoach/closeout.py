@@ -562,6 +562,7 @@ def review_lines(call_id: str) -> dict[int, dict]:
         and line["text"].strip()
         and not line.get("failed")
         and not line.get("suspect")
+        and not line.get("gap")
     }
 
 

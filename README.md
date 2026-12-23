@@ -10,7 +10,7 @@ A live checklist for interviews and discovery calls. Load your questions from a 
 - **Focus** under the Ask next card once the call is running: up to three short reminders on one quiet line, with a note of where they came from. The same reminders show in a Focus for this call box before you press Start. They stay in view for the whole call. They do not flash, play a sound, or stop the call. If your coaching patterns cannot be read, the call still runs and the line says the reminders are unavailable.
 - **Questions** on the left. Answered questions are ticked and struck through, with who ticked them. Questions you asked that are only partly answered say so. Follow-ups sit under the question they came from; substantive questions you ask that were not on your list appear under *Other questions*. Every item has **Skip** (not relevant) and, once you have changed it by hand, **Auto** to hand it back to Jev.
 - **Transcript** on the right, following the latest line. Scroll back and it stays put until you press **Jump to live**. Your questions are tagged with the list item they matched; answers that invite a follow-up are tagged *worth a follow-up*.
-- **Status bar** under the header: grey when all is well, amber when something needs attention (Jev failing, no audio from the microphone), red when something has stopped (capture, transcription, the connection to Call Coach). A silent failure cannot look like "Listening".
+- **Status bar** under the header: grey when all is well, amber when something needs attention (Jev failing, no audio from the microphone), red when something has stopped (capture, transcription, the connection to Call Coach). While recording restarts, the status bar shows when it stopped. Once it returns, the bar reports the time missed.
 - **Wrapping up?** When you sound like you are ending the call, the Stop button is highlighted. Call Coach never stops by itself.
 
 ## How it works
@@ -46,15 +46,23 @@ Without a Jev key, Call Coach still transcribes and you tick by hand.
     cd call-coach
     ./scripts/install.sh
 
-The installer adds whisper.cpp, builds the capture helper, installs the locked Python packages, downloads the Whisper model once (about 570 MB, checked against its checksum; see Speech model), asks for your Jev key and offers to put a **Call Coach** launcher on your Desktop. It saves the key in `~/.config/call-coach/jev-key`, readable only by your account; run `./scripts/install.sh --set-key` to change it. Call Coach runs only when you start it, never at login.
+The installer adds whisper.cpp, builds `bin/cc-capture` for live recording, `bin/cc-devices` for device lists and diagnostics, `bin/CCRecordingAlert.app` for recording alerts, and `bin/CCSpeaker.app` for the spoken live test. It installs the locked Python packages, downloads the Whisper model once (about 570 MB, checked against its checksum; see Speech model), asks for your Jev key and offers to put a **Call Coach** launcher on your Desktop. It saves the key in `~/.config/call-coach/jev-key`, readable only by your account; run `./scripts/install.sh --set-key` to change it. Call Coach runs only when you start it, never at login.
 
 Double-click **Call Coach** on your Desktop (or run `.venv/bin/call-coach --open`). The page opens signed in. The first time, macOS asks for **Screen & System Audio Recording** and **Microphone** permission for **Terminal**, because Terminal runs the launcher: allow both, quit Terminal, and start again. Then check everything:
 
     .venv/bin/call-coach doctor
 
-It reports the permissions, the microphones, and listens for five seconds to prove both channels arrive. Run it from the same app you start Call Coach from.
+It reports the permissions, the microphones, and listens for five seconds to prove both channels arrive. Run it from the same app you start Call Coach from. Device lists, permission checks and the doctor sample use `cc-devices`, which has a separate executable path from the live recording helper. While a call is running, the page shows the devices selected at Start. If the device helper is missing, rerun `scripts/install.sh`.
 
 In Chrome you can install the page as an app (the install icon in the address bar). Choose your questions file, pick your microphone and the call's app, put on headphones and press Start. Start returns only once audio and transcription are really working, or says exactly what is wrong.
+
+If recording stops during the call, Call Coach restarts it automatically with the same microphone and call app. It keeps the transcript, question ticks and scores in that call. If the microphone disconnects, the call audio keeps recording. Call Coach uses the selected microphone again when it returns. The system default choice follows the current default when capture restarts. If the selected call app quits, reopen it. Call Coach keeps trying until you press Stop or recording resumes. If one stream stays silent, the other keeps recording and the status bar identifies the missing stream.
+
+After ten seconds without audio from any selected stream, a small, silent window appears in front of other apps, including full-screen apps. **Hide** dismisses that interruption's alert. The alert also closes as soon as either selected stream returns or you stop the call. The page, saved transcript and results identify each recording gap and its approximate duration. Gap markers are excluded from speech scoring and talk counts. You can check the alert from Terminal without starting a call:
+
+    bin/CCRecordingAlert.app/Contents/MacOS/CCRecordingAlert 10:44
+
+Click Hide or press Control-D in Terminal to close it.
 
 ## Spoken live test
 
@@ -166,7 +174,7 @@ After Stop saves a call, **Score this call** lists each measure and target from 
 
 ## Configuration
 
-Optional, in `~/.config/call-coach/config.json`:
+Optional, in `~/.config/call-coach/config.json`. A custom `capture_bin` uses a sibling `cc-devices` unless you set `devices_bin` to a separate executable. `alert_bin` can override the recording alert executable.
 
     {
       "jev": {"api_key_file": "~/.config/call-coach/jev-key"},

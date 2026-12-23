@@ -166,6 +166,7 @@ class LifecycleRaceTests(unittest.IsolatedAsyncioTestCase):
         self.s.questions_path.parent.mkdir(exist_ok=True)
         app.pipeline = SimpleNamespace(
             stop=broken_stop,
+            request_stop=lambda: None,
             pending_start=lambda sp: None,
             speaking=lambda sp: False,
             audio_seconds=lambda: 0.0,
@@ -284,7 +285,7 @@ class DoctorTests(unittest.TestCase):
         try:
             started = time.time()
             heard = doctor.listen(
-                Path(__file__).parent / "fakes" / "cc-capture", [], seconds=2
+                Path(__file__).parent / "fakes" / "cc-devices", [], seconds=2
             )
         finally:
             os.environ.pop("FAKE_CAPTURE_MODE")

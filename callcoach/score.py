@@ -260,6 +260,8 @@ def talked_over_count(call: dict) -> int:
 def talk_share_percent(call: dict) -> int | None:
     you = them = 0
     for line in _call_lines(call):
+        if line.get("gap"):
+            continue
         words = len(WORD.findall(str(line.get("text") or "")))
         if line.get("speaker") == "You":
             you += words
@@ -417,7 +419,7 @@ def local_count(name: str, call: dict) -> tuple[bool, str, str]:
 def transcript_text(lines) -> str:
     parts = []
     for line in lines or []:
-        if not isinstance(line, dict):
+        if not isinstance(line, dict) or line.get("gap"):
             continue
         speaker = "You" if line.get("speaker") == "You" else "Them"
         text = " ".join(str(line.get("text") or "").split())

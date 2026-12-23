@@ -33,10 +33,14 @@ mkdir -p bin
 # shellcheck disable=SC2174 # Apply mode 700 to each requested directory; keep existing parent permissions.
 mkdir -p -m 700 "$SUPPORT" "$SUPPORT/models"
 swiftc -O -o bin/cc-capture capture/main.swift
-bin/cc-capture --list-mics >/dev/null || { echo "The audio helper built but does not run."; exit 1; }
+swiftc -O -D DEVICE_HELPER -o bin/cc-devices capture/main.swift
+bin/cc-devices --list-mics >/dev/null || { echo "The audio helper built but does not run."; exit 1; }
 mkdir -p bin/CCSpeaker.app/Contents/MacOS
 swiftc -O -o bin/CCSpeaker.app/Contents/MacOS/CCSpeaker capture/speaker.swift
 cp capture/speaker-Info.plist bin/CCSpeaker.app/Contents/Info.plist
+mkdir -p bin/CCRecordingAlert.app/Contents/MacOS
+swiftc -O -o bin/CCRecordingAlert.app/Contents/MacOS/CCRecordingAlert capture/recording-alert.swift
+cp capture/recording-alert-Info.plist bin/CCRecordingAlert.app/Contents/Info.plist
 # Use the Python the tests run on: uv otherwise picks the newest, and the locked packages do not
 # build on a Python newer than they support (rpds-py failed on 3.15).
 uv venv -q --allow-existing --python 3.12 .venv
