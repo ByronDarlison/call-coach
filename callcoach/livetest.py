@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -469,10 +470,8 @@ class ToolClient:
             )  # ready is set only after entering both contexts
             await self.ctx.__aexit__(None, None, None)
 
-        try:
+        with contextlib.suppress(Exception):
             asyncio.run_coroutine_threadsafe(_close(), self.loop).result(10)
-        except Exception:
-            pass
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(5)
 
@@ -1079,10 +1078,8 @@ class LiveRun:
         except Exception:
             self.restored = False
         if self.launched:
-            try:
+            with contextlib.suppress(Exception):
                 self.speaker.quit(self.scratch)
-            except Exception:
-                pass
         if self.scratch is not None and self.scratch.exists():
             shutil.rmtree(self.scratch, ignore_errors=True)
         if self.refused:

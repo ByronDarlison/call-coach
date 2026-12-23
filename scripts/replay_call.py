@@ -9,6 +9,7 @@ state file, never stops or saves the call, and never prints line text, names or 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -244,10 +245,9 @@ def _settings_named() -> tuple[str, str]:
     raw_jev_cfg = data.get("jev")
     jev_cfg = raw_jev_cfg if isinstance(raw_jev_cfg, dict) else {}
     url = jev_cfg.get("url") or _default_jev_url()
-    try:
+    host = ""
+    with contextlib.suppress(Exception):
         host = httpx.URL(str(url)).host or ""
-    except Exception:
-        host = ""
     model = jev_cfg.get("model")
     if not isinstance(model, str) or not model:
         model = "jev-latest"
@@ -373,11 +373,10 @@ def _check_caps(jev) -> None:
 def _outgoing_bad(url, body, expected_host: str, body_keys: frozenset) -> bool:
     import httpx
 
-    try:
+    host: str | None = None
+    with contextlib.suppress(Exception):
         host = httpx.URL(str(url)).host or ""
-    except Exception:
-        return True
-    if host != expected_host:
+    if host is None or host != expected_host:
         return True
     return not isinstance(body, dict) or set(body) != set(body_keys)
 

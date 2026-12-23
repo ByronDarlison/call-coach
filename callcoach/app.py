@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import math
@@ -2579,7 +2580,7 @@ def _refresh_early_offers(offered: Sequence[Item], dead_id: int | None) -> None:
     """Clear an offer whose once-heard, late-answer or scope-blocked source is no longer valid.
     One question that raises does not stop the questions after it."""
     for item in offered:
-        try:
+        with contextlib.suppress(Exception):
             if (
                 not isinstance(item, Question)
                 or not item.asked
@@ -2600,8 +2601,6 @@ def _refresh_early_offers(offered: Sequence[Item], dead_id: int | None) -> None:
             else:
                 item.early_answer = False
                 item.late_answer = False
-        except Exception:
-            continue
 
 
 def offer_once_heard(items: list[Item] | None = None) -> bool:

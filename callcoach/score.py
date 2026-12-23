@@ -12,6 +12,7 @@ file changed after the review opened, nothing is written.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -1077,7 +1078,6 @@ def history(config: dict | None = None) -> dict:
 
 
 def average_line(config: dict | None = None) -> str:
-    try:
+    with contextlib.suppress(Exception):
         return history(config)["average_line"]
-    except Exception:
-        return "Average score: no scored calls yet."
+    return "Average score: no scored calls yet."

@@ -3,19 +3,10 @@
     "tool": "ruff",
     "file": "callcoach/app.py",
     "rule": "BLE001",
-    "count": 9,
+    "count": 8,
     "issue": "ByronDarlison/ai-config#2556",
     "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
-  },
-  {
-    "tool": "ruff",
-    "file": "callcoach/app.py",
-    "rule": "S112",
-    "count": 1,
-    "issue": "ByronDarlison/ai-config#2556",
-    "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
+    "reason": "The handlers record review, scoring, stop, save or action failures and preserve retry, cleanup or error responses for unexpected exceptions."
   },
   {
     "tool": "ruff",
@@ -24,7 +15,7 @@
     "count": 2,
     "issue": "ByronDarlison/ai-config#2556",
     "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
+    "reason": "Both handlers record unexpected audio failures in the returned problem list while stop cleanup continues."
   },
   {
     "tool": "ruff",
@@ -33,7 +24,7 @@
     "count": 1,
     "issue": "ByronDarlison/ai-config#2556",
     "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
+    "reason": "The WAV recording must stay open until audio stops, and a local context manager would close its file early."
   },
   {
     "tool": "ruff",
@@ -42,7 +33,7 @@
     "count": 1,
     "issue": "ByronDarlison/ai-config#2556",
     "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
+    "reason": "Transcription recovery catches ValueError, so raising TypeError for a malformed Whisper reply would bypass that recovery."
   },
   {
     "tool": "ruff",
@@ -51,16 +42,7 @@
     "count": 1,
     "issue": "ByronDarlison/ai-config#2556",
     "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
-  },
-  {
-    "tool": "ruff",
-    "file": "callcoach/jev.py",
-    "rule": "BLE001",
-    "count": 2,
-    "issue": "ByronDarlison/ai-config#2556",
-    "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
+    "reason": "ValueError preserves the action validation message in closeout responses, while TypeError selects the generic read-or-save error."
   },
   {
     "tool": "ruff",
@@ -69,34 +51,16 @@
     "count": 2,
     "issue": "ByronDarlison/ai-config#2556",
     "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
+    "reason": "ValueError sends malformed Jev replies to the failed-request path, while TypeError enters the usage-receipt recovery path."
   },
   {
     "tool": "ruff",
     "file": "callcoach/livetest.py",
     "rule": "BLE001",
-    "count": 8,
+    "count": 6,
     "issue": "ByronDarlison/ai-config#2556",
     "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
-  },
-  {
-    "tool": "ruff",
-    "file": "callcoach/livetest.py",
-    "rule": "S110",
-    "count": 2,
-    "issue": "ByronDarlison/ai-config#2556",
-    "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
-  },
-  {
-    "tool": "ruff",
-    "file": "callcoach/score.py",
-    "rule": "BLE001",
-    "count": 1,
-    "issue": "ByronDarlison/ai-config#2556",
-    "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
+    "reason": "The handlers translate tool errors, record launch, playback and restoration failures, and route unexpected run failures through cleanup."
   },
   {
     "tool": "ruff",
@@ -105,16 +69,16 @@
     "count": 1,
     "issue": "ByronDarlison/ai-config#2556",
     "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
+    "reason": "ValueError triggers damaged-index recovery for non-list data, which TypeError would bypass."
   },
   {
     "tool": "ruff",
     "file": "scripts/replay_call.py",
     "rule": "BLE001",
-    "count": 3,
+    "count": 1,
     "issue": "ByronDarlison/ai-config#2556",
     "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
+    "reason": "The handler reports the exception class and sets exit code 2 for unexpected replay failures before cleanup."
   },
   {
     "tool": "ruff",
@@ -123,6 +87,6 @@
     "count": 1,
     "issue": "ByronDarlison/ai-config#2556",
     "expires": "2027-03-31",
-    "reason": "Existing finding on main on 20-Dec-2026, recorded by Work Card software-engine#777; fix under the owning issue."
+    "reason": "Changing ValueError to TypeError would change the error class reported by replay for non-object state data."
   }
 ]

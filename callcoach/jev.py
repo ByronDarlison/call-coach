@@ -12,6 +12,7 @@ flagged turns stay visible but are kept out of automatic decisions, and a person
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import os
@@ -251,7 +252,7 @@ def request_size(body: dict) -> dict:
 
 def _valid_answer(question: dict, answer) -> bool:
     """True only for a well-formed answer of the requested type. Never raises, whatever the JSON."""
-    try:
+    with contextlib.suppress(Exception):
         if not isinstance(answer, dict):
             return False
         if question.get("type") == "choice":
@@ -269,8 +270,7 @@ def _valid_answer(question: dict, answer) -> bool:
                 and choice in probs
             )
         return _prob(answer.get(question.get("type", "noul"))) is not None
-    except Exception:
-        return False
+    return False
 
 
 def fit_units(text: str, limit: int) -> str:
@@ -1103,7 +1103,7 @@ def emit_trace(**kwargs) -> None:
     hook = trace
     if hook is None:
         return
-    try:
+    with contextlib.suppress(Exception):
         clean: dict[str, int | float | str | None] = {}
         for key, value in kwargs.items():
             if isinstance(value, bool) or value is None:
@@ -1115,8 +1115,6 @@ def emit_trace(**kwargs) -> None:
             elif isinstance(value, str) and value in TRACE_WORDS:
                 clean[key] = value
         hook(**clean)
-    except Exception:
-        return
 
 
 def parts_needed(total: int, limits: dict) -> int:
