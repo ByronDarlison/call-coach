@@ -729,6 +729,11 @@ async def _run(app, state: dict, planned: int, traced: int | None) -> dict:
                 reviewed=True,
                 screened=False,
             )
+            if raw.get("gap"):
+                # Keep the original line index for later evidence, but never review or score a marker.
+                line["gap"] = True
+                session.lines.append(line)
+                continue
             session.lines.append(line)
             session.replay_clock = float(line.get("start") or 0)
             session.next_item()

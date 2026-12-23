@@ -45,7 +45,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 
 from . import closeout, focus, score, security, store
 from . import jev as _jev
-from .audio import Pipeline, Segment, devices_bin
+from .audio import Pipeline, Segment, call_clock, devices_bin, recording_alert_bin
 from .doctor import model_path
 from .jev import (
     JEV_DECIDERS,
@@ -915,13 +915,14 @@ async def on_segment(seg: Segment, call_id: str | None = None) -> None:
         )
         if existing is not None:
             existing["text"], existing["end"] = seg.text, round(seg.end, 2)
+            existing["gap_seconds"] = seg.gap_seconds
             session.touch(existing)
             await session.bump()
             return
         if any(held.gap_id == seg.gap_id for held, _ in session.held):
             await release_held()
             return
-    session.held.append((seg, time.monotonic()))
+    session.held.append((seg, call_clock()))
     await release_held()
 
 
@@ -963,6 +964,7 @@ async def commit_segment(seg: Segment) -> None:
             "end": round(seg.end, 2),
             "gap": True,
             "gap_id": seg.gap_id,
+            "gap_seconds": seg.gap_seconds,
             "reviewed": True,
             "segments": 0,
         }
@@ -3479,7 +3481,7 @@ def start_client_ready(expected_client: str | None) -> bool:
     )
 
 
-def begin_call() -> None:
+def begin_call() -> float:
     preparation = session.preparation
     if session.state in ("saved", "failed"):
         load_questions(
@@ -3495,8 +3497,10 @@ def begin_call() -> None:
     session.stop_pass = None
     session.partial_seq = 0
     session.started = datetime.now()
+    started_at = call_clock()
     session.call_id = store.new_call_id(session.started)
     session.state = "starting"
+    return started_at
 
 
 async def start_session(
@@ -3518,8 +3522,7 @@ async def start_session(
             raise RuntimeError(
                 "Confirm the client or choose No client before starting."
             )
-        started_at = time.monotonic()
-        begin_call()
+        started_at = begin_call()
         call_id = session.call_id
         session.say("Starting: checking the microphone, call audio and transcription…")
         await session.bump()
@@ -3561,17 +3564,7 @@ async def start_session(
                 app_id=app_id,
                 use_mic=use_mic,
                 started_at=started_at,
-                alert_bin=Path(
-                    config.get(
-                        "alert_bin",
-                        ROOT.parent
-                        / "bin"
-                        / "CCRecordingAlert.app"
-                        / "Contents"
-                        / "MacOS"
-                        / "CCRecordingAlert",
-                    )
-                ),
+                alert_bin=recording_alert_bin(config),
                 prompt=", ".join(session.terms) if session.terms else None,
             )
             await pipeline.start()

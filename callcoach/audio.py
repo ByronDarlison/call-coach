@@ -20,6 +20,7 @@ import re
 import shutil
 import socket
 import struct
+import sys
 import time
 import wave
 from array import array
@@ -48,6 +49,8 @@ BACKLOG_WARN_SECONDS = 30.0
 MAX_QUEUED_SECONDS = 120.0  # beyond this, speech is reported as not transcribed rather than held in memory
 CAPTURE_READY_SECONDS = 10.0
 CAPTURE_POLL_SECONDS = 0.1
+SETTLE_SECONDS = 3.0  # prove sustained capture before ending an interruption
+STEADY_FRAME_GAP = 1.0
 RETRY_SECONDS = 0.5
 MAX_RETRY_SECONDS = 5.0
 ALERT_SECONDS = 10.0
@@ -80,6 +83,7 @@ class Segment:
     raw: str = ""
     gap: bool = False  # recording interruption, never speech
     gap_id: int | None = None  # stable across delivery retries within the call
+    gap_seconds: float | None = None  # total missing audio, excluding captured bursts
 
 
 OnSegment = Callable[[Segment], Awaitable[None]]
@@ -141,6 +145,33 @@ def devices_bin(config: dict, capture_bin: Path) -> Path:
     return path
 
 
+def call_clock() -> float:
+    """Elapsed clock including system sleep where the OS provides one.
+
+    Darwin's clock_gettime(3) documents CLOCK_MONOTONIC as advancing during sleep,
+    unlike CLOCK_UPTIME_RAW (Python's mach_absolute_time-based monotonic clock).
+    Linux supplies CLOCK_BOOTTIME for the same purpose.
+    """
+    if sys.platform == "darwin":
+        return time.clock_gettime(time.CLOCK_MONOTONIC)
+    boot_clock = getattr(time, "CLOCK_BOOTTIME", None)
+    return (
+        time.clock_gettime(boot_clock) if boot_clock is not None else time.monotonic()
+    )
+
+
+def recording_alert_bin(config: dict) -> Path:
+    default = (
+        Path(__file__).resolve().parent.parent
+        / "bin"
+        / "CCRecordingAlert.app"
+        / "Contents"
+        / "MacOS"
+        / "CCRecordingAlert"
+    )
+    return Path(config.get("alert_bin", default))
+
+
 def gap_duration(seconds: float) -> str:
     minutes, seconds = divmod(max(1, round(seconds)), 60)
     duration = f"{seconds} second{'s' if seconds != 1 else ''}"
@@ -156,6 +187,7 @@ class CaptureRun:
     process: asyncio.subprocess.Process
     frames: dict[str, float] = field(default_factory=dict)
     first_frame: float | None = None
+    steady_since: dict[str, float] = field(default_factory=dict)
     log: collections.deque[str] = field(
         default_factory=lambda: collections.deque(maxlen=40)
     )
@@ -182,7 +214,7 @@ class StreamBuffer:
         self.samples = array("f")
         self.received = 0  # samples received on this stream since Start
         self.clock = 0.0  # seconds since Start (one clock for both streams) when the last frame arrived
-        self.t0 = time.monotonic()
+        self.t0 = call_clock()
         self.pending: dict[
             int, tuple[float, float]
         ] = {}  # segment id -> (start, seconds), queued or in flight
@@ -191,7 +223,7 @@ class StreamBuffer:
         self.has_speech = False
         self.last_speech = 0.0
         self.last_partial = 0.0
-        self.last_frame = time.monotonic()
+        self.last_frame = call_clock()
         self.speech_samples = 0
         self.queue: asyncio.Queue[tuple[int, array, float, float, bool, float]] = (
             asyncio.Queue()
@@ -298,14 +330,19 @@ class Pipeline:
         self.use_mic = use_mic
         self.prompt = prompt or None
         self.alert_bin = alert_bin
-        self.t0 = started_at if started_at is not None else time.monotonic()
+        self.t0 = started_at if started_at is not None else call_clock()
         self.run: CaptureRun | None = None
         self.capture_watch: asyncio.Task | None = None
         self.stop_requested = asyncio.Event()
         self.gap_start: float | None = None
         self.pending_gap: Segment | None = None
         self.next_gap_id = 0
+        self.gap_group_seconds = 0.0
+        self.gap_group_count = 0
         self.outage_started: float | None = None
+        self.outage_missed = 0.0
+        self.retry_delay = RETRY_SECONDS
+        self.retry_at: float | None = None
         self.recovery_message: str | None = None
         self.restoring_mic = False
         self.stop_at: float | None = None
@@ -463,14 +500,16 @@ class Pipeline:
             pass
 
     def _missing(self, run: CaptureRun) -> set[str]:
-        now = time.monotonic()
+        now = call_clock()
         missing = {
             tag
             for tag in self.wanted
-            if now - run.frames.get(tag, float("-inf")) > STALL_SECONDS
+            if now
+            - run.frames.get(
+                tag, run.first_frame if run.first_frame is not None else float("-inf")
+            )
+            > STALL_SECONDS
         }
-        if self.use_mic and run.mic_available is False:
-            missing.add("M")
         return missing
 
     @staticmethod
@@ -483,7 +522,7 @@ class Pipeline:
 
     async def _wait_capture(self, run: CaptureRun, *, retry: bool = False) -> set[str]:
         """Wait for real frames in this process. A retry can keep a surviving stream recording."""
-        deadline = time.monotonic() + CAPTURE_READY_SECONDS
+        deadline = call_clock() + CAPTURE_READY_SECONDS
         while not self.stopping:
             if run.error:
                 raise RuntimeError(run.error)
@@ -495,14 +534,19 @@ class Pipeline:
                     run.error or "The audio helper stopped: " + self._tail(run.log)
                 )
             missing = self._missing(run)
-            if (run.ready and not missing) or (retry and missing != self.wanted):
+            if (run.ready and not missing and self.wanted <= run.frames.keys()) or (
+                retry
+                and bool(self.wanted.intersection(run.frames))
+                and missing != self.wanted
+            ):
                 return missing
-            if time.monotonic() >= deadline:
+            if call_clock() >= deadline:
                 if not run.ready:
                     raise RuntimeError(
                         "The audio helper did not start within 10 seconds. "
                         + self._tail(run.log)
                     )
+                missing |= self.wanted - run.frames.keys()
                 raise RuntimeError(
                     f"No audio arrived from {self._names(missing)}. Check the microphone choice, or run "
                     "`call-coach doctor`."
@@ -547,35 +591,44 @@ class Pipeline:
                     run.error = "The audio helper sent data Call Coach cannot read."
                     return
                 payload = await reader.readexactly(count * 4)
-                now = time.monotonic()
+                now = call_clock()
                 chunk = array("f")
                 chunk.frombytes(payload)
-                # The first complete frame ends the gap in the transcript. Readiness separately
-                # requires frames on every selected stream. An incomplete frame is discarded at EOF.
-                if run.first_frame is None:
+                frame_start = now - count / RATE
+                previous = run.frames.get(tag)
+                last_any = max(run.frames.values(), default=frame_start)
+                # After sleep a still-running helper can deliver a frame before the watchdog
+                # gets scheduled. Preserve the old buffer's times and record the real loss.
+                if (
+                    run.first_frame is not None
+                    and frame_start - last_any > STALL_SECONDS
+                ):
+                    if self.gap_start is None:
+                        self.gap_start = last_any
+                    run.frames.clear()
+                    run.steady_since.clear()
+                    run.first_frame = frame_start
+                    run.frames[tag] = (
+                        now  # prevent another watchdog restart of this resumed helper
+                    )
+                    previous = None
+                    await self._flush_buffers()
+                    await self._announce_outage()
+                    await self._finish_gap(frame_start)
+                elif run.first_frame is None:
                     if self.stopping:
                         continue  # Stop won the race with a new generation's first frame.
-                    run.first_frame = now - count / RATE
-                    await self._finish_gap(run.first_frame)
+                    run.first_frame = frame_start
+                    await self._finish_gap(frame_start)
+                elif previous is not None and frame_start - previous > STALL_SECONDS:
+                    # The other stream stayed live. Do not stretch old samples across the silent interval.
+                    await self._flush_buffer(self.buffers[tag])
+                if previous is None or now - previous > min(
+                    STALL_SECONDS, STEADY_FRAME_GAP
+                ):
+                    run.steady_since[tag] = frame_start
                 run.frames[tag] = now
                 self.buffers[tag].add(chunk, now)
-                if self.outage_started is not None:
-                    # End this full outage as soon as a frame is actually buffered, regardless of
-                    # delays or failures in delivering UI health notifications.
-                    back = run.first_frame if run.first_frame is not None else now
-                    downtime = back - self.outage_started
-                    duration = gap_duration(downtime)
-                    verb = "was" if duration == "1 second" else "were"
-                    # A quick, deliberate mic reconfiguration ends the existing missing-stream
-                    # warning. Longer full outages still receive the normal recovery message.
-                    self.recovery_message = (
-                        ""
-                        if self.restoring_mic and downtime < STALL_SECONDS
-                        else f"Recording is back. About {duration} {verb} missed."
-                    )
-                    self.restoring_mic = False
-                    self.outage_started = None
-                    self.alert_close.set()
         except asyncio.IncompleteReadError:
             pass
 
@@ -632,22 +685,35 @@ class Pipeline:
             LOG.exception("Could not deliver a transcript segment")
             self.problems.append(f"A transcript segment callback failed: {exc}")
 
+    def _end_gap_group(self) -> None:
+        self.pending_gap = None
+        self.gap_group_seconds = 0.0
+        self.gap_group_count = 0
+
+    def _take_buffer(self, buf: StreamBuffer, cut: bool) -> tuple[float, float] | None:
+        # A burst too short for transcription can share a gap marker with later losses.
+        # Once there is speech to queue (or mark failed), any later gap needs its own marker.
+        if buf.speech_samples >= RATE * MIN_SPEECH_SECONDS:
+            self._end_gap_group()
+        return buf.take(cut=cut)
+
+    async def _flush_buffer(self, buf: StreamBuffer) -> None:
+        dropped = self._take_buffer(buf, cut=False)
+        if dropped:
+            await self._send_segment(Segment(buf.speaker, "", *dropped, failed=True))
+        # Invalidate any partial text already on screen, even if too short to transcribe.
+        await self._send_segment(
+            Segment(buf.speaker, "", buf.now_seconds, buf.now_seconds, final=False)
+        )
+
     async def _flush_buffers(self) -> None:
         for buf in self.buffers.values():
-            dropped = buf.take(cut=False)
-            if dropped:
-                await self._send_segment(
-                    Segment(buf.speaker, "", *dropped, failed=True)
-                )
-            # Invalidate any partial text already on screen, even if too short to transcribe.
-            await self._send_segment(
-                Segment(buf.speaker, "", buf.now_seconds, buf.now_seconds, final=False)
-            )
+            await self._flush_buffer(buf)
 
     async def _record_loss(self, run: CaptureRun) -> None:
         await self._close_capture(run)
         if self.gap_start is None:
-            self.gap_start = max(run.frames.values(), default=time.monotonic())
+            self.gap_start = max(run.frames.values(), default=call_clock())
         await self._flush_buffers()
 
     async def _finish_gap(self, end: float, *, stopped: bool = False) -> None:
@@ -655,8 +721,12 @@ class Pipeline:
             return
         start = self.gap_start
         end = max(start, end)
-        duration = gap_duration(end - start)
+        missed = end - start
+        total = self.gap_group_seconds + missed
+        duration = gap_duration(total)
         text = f"[Recording was off for about {duration}"
+        if self.gap_group_count:
+            text += " across repeated interruptions"
         text += " when the call stopped]" if stopped else "]"
         if self.pending_gap is None:
             self.next_gap_id += 1
@@ -667,24 +737,42 @@ class Pipeline:
                 end - self.t0,
                 gap=True,
                 gap_id=self.next_gap_id,
+                gap_seconds=total,
             )
         else:
-            self.pending_gap.text, self.pending_gap.end = text, end - self.t0
-        # Keep the marker and gap start until the callback acknowledges it. No new audio is
-        # buffered until this succeeds; a failed reader can then extend and retry the same marker.
+            self.pending_gap.text = text
+            self.pending_gap.end = end - self.t0
+            self.pending_gap.gap_seconds = total
+        # Keep the marker until its callback acknowledges it, and then keep its identity while
+        # no new transcribable speech separates the gaps. Its span may include captured silence,
+        # but duration counts only the missing intervals. A retry replaces the same marker.
         await self.on_segment(self.pending_gap)
-        self.pending_gap = None
+        self.gap_group_seconds = total
+        self.gap_group_count += 1
+        self.outage_missed += missed
         self.gap_start = None
 
     async def _alert(self, lost: float, clock: str, close: asyncio.Event) -> None:
         """One alert per interruption. Hide exits the helper, so it stays hidden until the next one."""
-        try:
-            await asyncio.wait_for(
-                close.wait(), max(0, lost + ALERT_SECONDS - time.monotonic())
+        while not (close.is_set() or self.stopping):
+            now = call_clock()
+            run = self.run
+            last = (
+                max(run.frames.values(), default=float("-inf"))
+                if run
+                else float("-inf")
             )
-            return
-        except asyncio.TimeoutError:
-            pass
+            quiet = (
+                run is None
+                or run.ended
+                or now - last > min(STALL_SECONDS, STEADY_FRAME_GAP)
+            )
+            if now >= lost + ALERT_SECONDS and quiet:
+                break
+            try:
+                await asyncio.wait_for(close.wait(), CAPTURE_POLL_SECONDS)
+            except asyncio.TimeoutError:
+                pass
         if close.is_set() or self.stopping:
             return
         if self.alert_bin is None:
@@ -732,37 +820,72 @@ class Pipeline:
     def _missing_message(self, missing: set[str]) -> str:
         return f"No audio from {self._names(missing)} for over {int(STALL_SECONDS)} seconds."
 
+    async def _report_capture(self, missing: set[str]) -> None:
+        message = self.recovery_message or ""
+        if missing:
+            message = f"{self._missing_message(missing)} {message}".strip()
+        await self.on_health(
+            "capture", "degraded" if missing else "ok", message or None
+        )
+
+    def _settled(self, run: CaptureRun, missing: set[str]) -> bool:
+        now = call_clock()
+        return not run.ended and any(
+            tag not in missing
+            and last - run.steady_since.get(tag, last) >= SETTLE_SECONDS
+            and now - last <= min(STALL_SECONDS, STEADY_FRAME_GAP)
+            for tag, last in run.frames.items()
+        )
+
     async def _recording_back(self, missing: set[str]) -> None:
-        if self.recovery_message is None:
+        if self.outage_started is None:
             return
+        if not self.restoring_mic or self.outage_missed >= STALL_SECONDS:
+            duration = gap_duration(self.outage_missed)
+            verb = "was" if duration == "1 second" else "were"
+            self.recovery_message = (
+                f"Recording is back. About {duration} {verb} missed."
+            )
+        self.restoring_mic = False
+        self.outage_started = None
+        self.outage_missed = 0.0
+        self.retry_delay, self.retry_at = RETRY_SECONDS, None
+        self._end_gap_group()
         await self._close_alert()
         if not self.stopping:
-            message = self.recovery_message
-            if missing:
-                message = f"{self._missing_message(missing)} {message}".strip()
-            await self.on_health(
-                "capture", "degraded" if missing else "ok", message or None
-            )
-        self.recovery_message = None
+            await self._report_capture(missing)
+
+    def _schedule_retry(self) -> None:
+        # Carry one backoff deadline across startup failures, short-lived helpers and callback
+        # failures. Only sustained frames reset it; a failure cannot schedule a second delay.
+        if self.retry_at is None:
+            self.retry_at = call_clock() + self.retry_delay
+            self.retry_delay = min(MAX_RETRY_SECONDS, self.retry_delay * 2)
+
+    async def _wait_retry(self) -> None:
+        if self.retry_at is not None:
+            await self._pause(max(0.0, self.retry_at - call_clock()))
+            self.retry_at = None
 
     async def _announce_outage(self) -> None:
         if self.gap_start is None:
-            self.gap_start = time.monotonic()
+            self.gap_start = call_clock()
         lost = self.gap_start
-        first_loss = self.outage_started is None
-        if first_loss:
+        if self.outage_started is None:
             await self._close_alert()
             self.outage_started = lost
-            self.recovery_message = None
-        assert self.outage_started is not None
-        clock = time.strftime(
-            "%H:%M",
-            time.localtime(time.time() - (time.monotonic() - self.outage_started)),
-        )
-        if first_loss:
+            self.outage_missed = 0.0
             self.alert_close = asyncio.Event()
+            clock = time.strftime(
+                "%H:%M", time.localtime(time.time() - (call_clock() - lost))
+            )
             self.alert_task = asyncio.create_task(
                 self._alert(lost, clock, self.alert_close)
+            )
+        else:
+            clock = time.strftime(
+                "%H:%M",
+                time.localtime(time.time() - (call_clock() - self.outage_started)),
             )
         # A broken page callback must not prevent the next recording attempt.
         await self._send_health(
@@ -772,6 +895,7 @@ class Pipeline:
     async def _recover_capture(
         self, old: CaptureRun | None
     ) -> tuple[CaptureRun, set[str]] | None:
+        continuing = self.outage_started is not None
         if old is not None:
             await self._record_loss(old)
         else:
@@ -780,7 +904,9 @@ class Pipeline:
         if self.stopping:
             return None
         await self._announce_outage()
-        delay = RETRY_SECONDS
+        if continuing:
+            self._schedule_retry()
+        await self._wait_retry()
         while not self.stopping:
             try:
                 run = await self._spawn_capture(retry=True)
@@ -789,33 +915,33 @@ class Pipeline:
                 LOG.warning("Recording restart failed: %s", exc)
                 if self.run:
                     await self._record_loss(self.run)
-                if self.outage_started is None and not self.stopping:
-                    await self._announce_outage()
-                await self._pause(delay)
-                delay = min(MAX_RETRY_SECONDS, delay * 2)
+                self._schedule_retry()
+                await self._wait_retry()
                 continue
             if self.stopping:
                 break
-            return run, missing
+            # An unheard stream gets its grace period, but this attempt has already tried to
+            # restore it. Do not restart repeatedly if it never delivers its first frame.
+            return run, missing | (self.wanted - run.frames.keys())
         return None
 
     async def _watch_capture(self, run: CaptureRun) -> None:
         """Own capture restarts for the lifetime of the call. Never cancel during process creation."""
         suppressed: set[str] = set()
-        reported: set[str] = set()
-        delay = RETRY_SECONDS
+        reported: set[str] | None = set()
         while not self.stopping:
             try:
                 current = self.run
                 missing = self._missing(current) if current else self.wanted.copy()
-                suppressed &= missing
-                if current and current.mic_available is False:
-                    # Keep call audio running while the physical microphone is absent. The
-                    # same helper will tell us when it can be configured again.
-                    suppressed.add("M")
+                if current:
+                    suppressed &= missing | (self.wanted - current.frames.keys())
+                    if current.mic_available is False:
+                        # Keep call audio running while the physical microphone is absent.
+                        suppressed.add("M")
                 if (
                     current is None
                     or current.ended
+                    or current.error
                     or current.mic_returned
                     or missing == self.wanted
                     or missing - suppressed
@@ -825,40 +951,40 @@ class Pipeline:
                         and current.mic_returned
                         and not current.ended
                         and "S" not in missing
+                        and self.outage_started is None
                     ):
                         self.restoring_mic = True
                     recovered = await self._recover_capture(current)
                     if recovered is None:
                         return
                     current, suppressed = recovered
-                    reported = set()
+                    reported = None
                     missing = self._missing(current)
-                if self.recovery_message is not None and missing != self.wanted:
-                    await self._recording_back(missing)
-                    reported = missing
+                if self.outage_started is not None:
+                    if self._settled(current, missing):
+                        reported = None
+                        await self._recording_back(missing)
+                        reported = missing
                 elif missing != reported:
-                    await self.on_health(
-                        "capture",
-                        "degraded" if missing else "ok",
-                        self._missing_message(missing) if missing else None,
-                    )
+                    await self._report_capture(missing)
                     reported = missing
+                if self.outage_started is None:
+                    self.retry_at, self.retry_delay = None, RETRY_SECONDS
                 # EOF wakes this immediately, while the timeout detects a living but frozen process.
                 assert current.reader
                 await asyncio.wait((current.reader,), timeout=CAPTURE_POLL_SECONDS)
-                delay = RETRY_SECONDS
             except Exception:
                 # A failed callback or an unexpected startup/reader fault must never abandon the call.
-                # Re-read self.run on the next iteration, since cleanup or spawning may have succeeded.
                 LOG.exception("Recording supervisor failed; retrying")
-                await self._pause(delay)
-                delay = min(MAX_RETRY_SECONDS, delay * 2)
+                self._schedule_retry()
+                assert self.retry_at is not None
+                await self._pause(max(0.0, self.retry_at - call_clock()))
 
     # ---------- during the call ----------
 
     def audio_seconds(self) -> float:
         """Elapsed seconds on the shared call clock, including recording gaps."""
-        return max(0.0, time.monotonic() - self.t0)
+        return max(0.0, call_clock() - self.t0)
 
     def pending_start(self, speaker: str) -> float | None:
         """The earliest start of this speaker's speech not yet turned into text, or None."""
@@ -905,16 +1031,16 @@ class Pipeline:
     async def _segment_loop(self) -> None:
         while not self.stopping:
             await asyncio.sleep(0.25)
-            now = time.monotonic()
+            now = call_clock()
             for buf in self.buffers.values():
                 if not buf.has_speech:
                     continue
                 seconds = len(buf.samples) / RATE
                 dropped = None
                 if now - buf.last_speech >= PAUSE_SECONDS:
-                    dropped = buf.take(cut=False)
+                    dropped = self._take_buffer(buf, cut=False)
                 elif seconds >= MAX_SECONDS:
-                    dropped = buf.take(cut=True)
+                    dropped = self._take_buffer(buf, cut=True)
                 elif (
                     not buf.working
                     and buf.queue.empty()
@@ -1015,7 +1141,7 @@ class Pipeline:
 
     def request_stop(self) -> None:
         if self.stop_at is None:
-            self.stop_at = time.monotonic()
+            self.stop_at = call_clock()
         self.stopping = True
         self.stop_requested.set()
         self.alert_close.set()
@@ -1042,9 +1168,7 @@ class Pipeline:
                 for attempt in range(3):
                     try:
                         await self._finish_gap(
-                            self.stop_at
-                            if self.stop_at is not None
-                            else time.monotonic(),
+                            self.stop_at if self.stop_at is not None else call_clock(),
                             stopped=True,
                         )
                         break
@@ -1061,7 +1185,7 @@ class Pipeline:
             if drain and self.workers:
                 for buf in self.buffers.values():
                     if buf.has_speech:
-                        dropped = buf.take(cut=False)
+                        dropped = self._take_buffer(buf, cut=False)
                         if dropped:
                             await self._send_segment(
                                 Segment(

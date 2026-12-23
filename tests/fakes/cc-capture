@@ -14,7 +14,7 @@ args = sys.argv[1:]
 log = os.environ.get("FAKE_CAPTURE_LOG")
 if log:
     with open(log, "a") as file:
-        file.write(json.dumps({"path": str(path), "args": args, "pid": os.getpid()}) + "\n")
+        file.write(json.dumps({"path": str(path), "args": args, "pid": os.getpid(), "at": time.monotonic()}) + "\n")
 if "--list-mics" in args:
     print(os.environ.get("FAKE_LIST_MICS", json.dumps([{"id": "mic-1", "name": "Test mic", "default": True}])))
     sys.exit(0)
@@ -66,6 +66,8 @@ while True:
             out.flush()
         print("cc-capture: stopped: test", file=sys.stderr, flush=True)
         sys.exit(1)
+    if (mode == "flap" and t > 0.14) or (mode == "flap_speech" and t > 0.7):
+        sys.exit(1)
     if mode == "stall" and t > die_at:
         time.sleep(60)
         sys.exit(0)
@@ -77,10 +79,10 @@ while True:
             mic_configured = False  # the old mic stream cannot resume without a fresh configuration
             if mode == "disconnect_exits":
                 sys.exit(1)
-    loud = 0.05 if 0.3 < t < 0.3 + speech_until else 0.0
+    loud = 0.05 if mode == "flap_speech" or 0.3 < t < 0.3 + speech_until else 0.0
     samples = [loud if i % 2 else -loud for i in range(160)]
     for tag in ("S", "M"):
-        if tag == "M" and (not mic_configured or mode == "only_system" or (mode == "partial_then_both" and not Path(os.environ["FAKE_MIC_RESUME"]).exists()) or (mode == "silent_mic" and t > 1)):
+        if tag == "M" and (not mic_configured or mode == "only_system" or (mode == "late_mic" and t < 0.2) or (mode == "partial_then_both" and not Path(os.environ["FAKE_MIC_RESUME"]).exists()) or (mode == "silent_mic" and t > 1)):
             continue
         level = samples if tag == "M" else [0.0] * 160
         out.write(tag.encode() + struct.pack("<I", 160) + struct.pack("<160f", *level))

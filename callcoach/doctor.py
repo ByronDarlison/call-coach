@@ -18,7 +18,7 @@ from array import array
 from pathlib import Path
 
 from . import store
-from .audio import devices_bin
+from .audio import devices_bin, recording_alert_bin
 
 DEFAULT_MODEL = (
     "ggml-large-v3-turbo-q5_0.bin"  # see scripts/install.sh and README "Speech model"
@@ -152,6 +152,15 @@ def run(config: dict, capture_bin: Path, settings: dict | None = None) -> int:
     else:
         _line(False, f"Whisper model missing at {model}; run scripts/install.sh")
         problems += 1
+
+    alert = recording_alert_bin(config)
+    alert_ok = alert.is_file() and os.access(alert, os.X_OK)
+    _line(
+        alert_ok,
+        f"Recording alert: {alert}"
+        + ("" if alert_ok else "; missing or not executable, run scripts/install.sh"),
+    )
+    problems += not alert_ok
 
     if not capture_bin.exists():
         _line(False, f"Audio helper missing at {capture_bin}; run scripts/install.sh")

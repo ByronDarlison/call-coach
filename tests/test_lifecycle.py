@@ -6,8 +6,10 @@ import os
 import re
 import socket
 import struct
+import sys
 import time
 import unittest
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -36,6 +38,8 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             RETRY_SECONDS=0.05,
             MAX_RETRY_SECONDS=0.15,
             ALERT_SECONDS=0.45,
+            SETTLE_SECONDS=0.45,
+            create=True,
         )
         self.timing.start()
         self.addCleanup(self.timing.stop)
@@ -167,8 +171,11 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 reader.feed_eof()
                 run = audio.CaptureRun(SimpleNamespace(stdout=reader))
                 try:
-                    with patch.object(audio, "time", wraps=time) as clock:
-                        clock.monotonic.return_value = 101.0 + seconds + 1 / audio.RATE
+                    with patch.object(
+                        audio,
+                        "call_clock",
+                        return_value=101.0 + seconds + 1 / audio.RATE,
+                    ):
                         await pipeline._read_capture(run)
                     await pipeline._recording_back(set())
                     verb = "was" if duration == "1 second" else "were"
@@ -561,10 +568,226 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.recordings()), count)
         resume.touch()
         await self.until(lambda: app.session.health["capture"]["state"] == "ok")
-        self.assertNotIn("Recording is back.", app.session.status)
+        self.assertIn("Recording is back.", app.session.status)
         self.assertNotIn("No audio from", app.session.status)
         self.assertEqual(len(self.recordings()), count)
         self.assertEqual(sum(bool(line.get("gap")) for line in app.session.lines), 1)
+
+    async def test_late_second_stream_never_reports_a_missing_microphone(self):
+        self.plan("die", "late_mic")
+        await app.start_session()
+        assert app.pipeline is not None
+        pipeline = app.pipeline
+        real_health = pipeline.on_health
+        statuses = []
+
+        async def record_health(component, state, message):
+            if component == "capture":
+                statuses.append((state, message))
+            await real_health(component, state, message)
+
+        with patch.object(pipeline, "on_health", side_effect=record_health):
+            await self.until(
+                lambda: (
+                    len(self.recordings()) == 2
+                    and app.session.health["capture"]["state"] == "ok"
+                )
+            )
+            await asyncio.sleep(0.4)
+        self.assertFalse(any(state == "degraded" for state, _ in statuses), statuses)
+        self.assertIn("Recording is back.", app.session.status)
+        self.assertNotIn("No audio", app.session.health["capture"]["message"])
+
+    async def test_flapping_helpers_keep_one_interruption_backoff_and_alert(self):
+        self.plan("die", *(["flap"] * 7), "ok")
+        await app.start_session()
+        assert app.pipeline is not None
+        pipeline = app.pipeline
+        real_health = pipeline.on_health
+        states = []
+
+        async def record_health(component, state, message):
+            if component == "capture":
+                states.append(state)
+            await real_health(component, state, message)
+
+        with patch.object(pipeline, "on_health", side_effect=record_health):
+            await self.until(lambda: len(self.recordings()) >= 5)
+            self.assertEqual(app.session.health["capture"]["state"], "restarting")
+            self.assertEqual(len(self.alert_events()), 1)
+            self.assertLessEqual(
+                sum(bool(line.get("gap")) for line in app.session.lines), 1
+            )
+            await self.until(
+                lambda: (
+                    len(self.recordings()) == 9
+                    and app.session.health["capture"]["state"] == "ok"
+                )
+            )
+        self.assertEqual(states.count("ok"), 1)
+        self.assertNotIn("degraded", states)
+        self.assertEqual(self.alert_events()[1:], ["close"])
+        times = [call["at"] for call in self.recordings()]
+        # Later spawn spacing includes process lifetime and the capped backoff.
+        self.assertGreater(min(b - a for a, b in pairwise(times[4:])), 0.25)
+        await app.stop_session()
+        gaps = [line for line in app.session.lines if line.get("gap")]
+        self.assertEqual(len(gaps), 1)
+        self.assertIn("across repeated interruptions", gaps[0]["text"])
+        self.assertLess(gaps[0]["gap_seconds"], gaps[0]["end"] - gaps[0]["start"])
+        self.assertIn(
+            f"About {audio.gap_duration(gaps[0]['gap_seconds'])}",
+            app.session.health["capture"]["message"],
+        )
+
+    async def test_flapping_speech_is_saved_without_gap_overlap(self):
+        self.plan("die", "flap_speech", "flap_speech", "ok")
+        os.environ["FAKE_WHISPER_TEXT"] = "Fictional speech in a burst."
+        with patch.object(audio, "SETTLE_SECONDS", 0.95, create=True):
+            await app.start_session()
+            await self.until(
+                lambda: (
+                    len(self.recordings()) == 4
+                    and app.session.health["capture"]["state"] == "ok"
+                )
+            )
+            await asyncio.sleep(0.6)
+            await app.stop_session()
+        speech = [line for line in app.session.lines if line["speaker"] == "You"]
+        gaps = [line for line in app.session.lines if line.get("gap")]
+        self.assertGreaterEqual(len(speech), 4)
+        self.assertEqual(len(gaps), 3)
+        for gap in gaps:
+            for turn in speech:
+                self.assertFalse(
+                    turn["start"] < gap["end"] - 0.05
+                    and turn["end"] > gap["start"] + 0.05,
+                    (turn, gap),
+                )
+        self.assertIn("Recording is back.", app.session.health["capture"]["message"])
+
+    async def test_stop_during_settling_saves_speech_and_gap_once(self):
+        self.plan("die", "ok")
+        with patch.object(audio, "SETTLE_SECONDS", 3, create=True):
+            await app.start_session()
+            await self.until(
+                lambda: (
+                    len(self.recordings()) == 2
+                    and bool(
+                        app.pipeline and app.pipeline.run and app.pipeline.run.frames
+                    )
+                )
+            )
+            await asyncio.sleep(0.9)
+            self.assertEqual(app.session.health["capture"]["state"], "restarting")
+            await app.stop_session()
+        self.assertEqual(app.session.state, "saved")
+        self.assertEqual(sum(bool(line.get("gap")) for line in app.session.lines), 1)
+        self.assertGreaterEqual(
+            sum(line["speaker"] == "You" for line in app.session.lines), 2
+        )
+
+    async def test_stop_finds_already_dead_capture_and_saves_gap(self):
+        self.plan("die")
+
+        async def wait_for_stop(pipeline, run):
+            await pipeline.stop_requested.wait()
+
+        with (
+            patch.object(audio, "STALL_SECONDS", 5.0),
+            patch.object(audio.Pipeline, "_watch_capture", wait_for_stop),
+        ):
+            await app.start_session()
+            assert app.pipeline is not None
+            pipeline = app.pipeline
+            await self.until(
+                lambda: bool(
+                    pipeline.capture and pipeline.capture.returncode is not None
+                )
+            )
+            self.assertIsNone(pipeline.gap_start)
+            await asyncio.sleep(0.05)
+            await app.stop_session()
+        folder = store.call_dir(app.session.call_id)
+        self.assertIn("when the call stopped]", (folder / "transcript.md").read_text())
+        self.assertEqual(sum(bool(line.get("gap")) for line in app.session.lines), 1)
+
+    async def test_sleep_inclusive_call_clock_drives_gap_and_stop(self):
+        # Simulate the continuous clock advancing over sixty seconds of sleep while Python's
+        # regular monotonic clock does not. No OS sleep, server or real device is involved.
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch.object(audio.time, "clock_gettime", return_value=100.0) as continuous,
+            patch.object(audio.time, "monotonic", return_value=10.0),
+        ):
+            start = app.begin_call()
+            self.assertEqual(start, 100.0)
+            pipeline = audio.Pipeline(
+                FAKES / "cc-capture",
+                Path("unused"),
+                AsyncMock(),
+                AsyncMock(),
+                whisper_port=1,
+                started_at=start,
+            )
+            try:
+                pipeline.gap_start = pipeline.outage_started = 101.0
+                continuous.return_value = 161.25
+                reader = asyncio.StreamReader()
+                reader.feed_data(struct.pack("<cIf", b"S", 1, 0.0))
+                reader.feed_eof()
+                run = audio.CaptureRun(SimpleNamespace(stdout=reader))
+                await pipeline._read_capture(run)
+                marker = pipeline.on_segment.await_args.args[0]
+                self.assertAlmostEqual(marker.start, 1.0)
+                self.assertAlmostEqual(marker.end, 61.25, delta=0.001)
+                self.assertIn("1 minute and 0 seconds", marker.text)
+                continuous.return_value = 164.0
+                pipeline.request_stop()
+                self.assertEqual(pipeline.stop_at, 164.0)
+                self.assertEqual(pipeline.audio_seconds(), 64.0)
+                continuous.assert_called_with(time.CLOCK_MONOTONIC)
+            finally:
+                await pipeline.client.aclose()
+            app.session.state = "idle"
+
+    async def test_same_helper_resumes_after_sleep_without_merging_audio_across_gap(
+        self,
+    ):
+        segment, health = AsyncMock(), AsyncMock()
+        pipeline = audio.Pipeline(
+            FAKES / "cc-capture",
+            Path("unused"),
+            segment,
+            health,
+            whisper_port=1,
+            use_mic=False,
+            started_at=100.0,
+        )
+        reader = asyncio.StreamReader()
+        reader.feed_data(struct.pack("<cIf", b"S", 1, 0.0))
+        reader.feed_eof()
+        run = audio.CaptureRun(
+            SimpleNamespace(stdout=reader, returncode=None),
+            frames={"S": 101.0},
+            first_frame=100.8,
+            steady_since={"S": 100.8},
+        )
+        pipeline.run = run
+        try:
+            with patch.object(audio, "call_clock", return_value=161.25):
+                await pipeline._read_capture(run)
+            gaps = [
+                call.args[0] for call in segment.await_args_list if call.args[0].gap
+            ]
+            self.assertEqual(len(gaps), 1)
+            self.assertAlmostEqual(gaps[0].start, 1.0)
+            self.assertAlmostEqual(gaps[0].end, 61.25, delta=0.001)
+            self.assertAlmostEqual(gaps[0].gap_seconds, 60.25, delta=0.001)
+        finally:
+            pipeline.request_stop()
+            await pipeline._close_alert()
+            await pipeline.client.aclose()
 
     async def test_unexpected_supervisor_and_health_exceptions_retry(self):
         self.plan("die", "ok")
@@ -752,6 +975,65 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DoctorTests(unittest.TestCase):
+    def test_doctor_checks_alert_executable_without_opening_it(self):
+        import contextlib
+        import io
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            model = Path(folder) / "invented-model.bin"
+            model.write_bytes(b"fake")
+            alert = Path(folder) / "alert"
+            for executable in (None, False, True):
+                with self.subTest(executable=executable):
+                    if executable is not None:
+                        alert.write_text("fake")
+                        alert.chmod(0o700 if executable else 0o600)
+                    out = io.StringIO()
+                    check = SimpleNamespace(
+                        stdout=json.dumps(
+                            {"screen_recording": True, "microphone": "allowed"}
+                        )
+                    )
+                    mics = SimpleNamespace(
+                        stdout=json.dumps(
+                            [{"id": "m", "name": "Test mic", "default": True}]
+                        )
+                    )
+                    heard = {
+                        "call_audio_seconds": 5,
+                        "mic_seconds": 5,
+                        "call_audio_peak": 0.1,
+                        "mic_peak": 0.1,
+                        "log": "",
+                    }
+                    with (
+                        patch.object(
+                            doctor.shutil, "which", return_value="fake-whisper"
+                        ),
+                        patch.object(
+                            doctor.subprocess, "run", side_effect=[check, mics]
+                        ) as invoked,
+                        patch.object(doctor, "listen", return_value=heard),
+                        contextlib.redirect_stdout(out),
+                    ):
+                        result = doctor.run(
+                            {"model": str(model), "alert_bin": str(alert)},
+                            FAKES / "cc-capture",
+                        )
+                    self.assertEqual(result, 0 if executable else 1)
+                    if not executable:
+                        self.assertRegex(
+                            out.getvalue(), r"\[FIX \].*alert.*scripts/install\.sh"
+                        )
+                        self.assertIn("1 thing(s) to fix", out.getvalue())
+                    self.assertTrue(
+                        all(
+                            str(alert) not in call.args[0]
+                            for call in invoked.call_args_list
+                        )
+                    )
+
     def test_doctor_reports_missing_permission(self):
         import contextlib
         import io

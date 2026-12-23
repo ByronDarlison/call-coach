@@ -222,6 +222,50 @@ class ReplayScriptTests(unittest.TestCase):
             self.assertTrue(__import__("re").match(module.ALLOW[-2], line), line)
         self.assertNotIn(SENTINEL, result.stdout + result.stderr)
 
+    def test_gap_is_not_replayed_as_speech(self):
+        import os
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        from callcoach import app
+
+        module = load()
+        payload = asked_state()
+        payload["lines"].extend(
+            [
+                {
+                    "id": 1,
+                    "speaker": "Recording",
+                    "text": "[Recording was off for about 1 second]",
+                    "start": 1.1,
+                    "end": 2.1,
+                    "gap": True,
+                },
+                {
+                    "id": 2,
+                    "speaker": "Them",
+                    "text": "Fictional answer.",
+                    "start": 3.0,
+                    "end": 4.0,
+                },
+            ]
+        )
+        with (
+            patch.dict(os.environ, os_env({"CALL_COACH_REPLAY_STUB": "match"})),
+            patch.multiple(
+                app, session=app.Session(), pipeline=None, jev=None, cache={}
+            ),
+            patch.object(app, "review_line", wraps=app.review_line) as review,
+            redirect_stdout(StringIO()),
+        ):
+            asyncio.run(module._run(app, payload, 30, None))
+            self.assertEqual(
+                [call.args[0]["id"] for call in review.await_args_list], [0, 2]
+            )
+            self.assertTrue(app.session.lines[1]["gap"])
+            self.assertEqual(app.session.lines[2]["id"], 2)
+
     def test_replay_resets_history(self):
         clean = run(asked_state(False), env={"CALL_COACH_REPLAY_STUB": "match"})
         dirty = run(asked_state(True), env={"CALL_COACH_REPLAY_STUB": "match"})
