@@ -23,62 +23,113 @@ def load():
 
 def asked_state(dirty=False):
     payload = state(dirty)
-    payload["lines"] = [{"id": 0, "speaker": "You",
-                         "text": f"Who owns the weekly plan for the whole team this year? {SENTINEL}",
-                         "start": 0.0, "end": 1.0}]
+    payload["lines"] = [
+        {
+            "id": 0,
+            "speaker": "You",
+            "text": f"Who owns the weekly plan for the whole team this year? {SENTINEL}",
+            "start": 0.0,
+            "end": 1.0,
+        }
+    ]
     return payload
 
 
 def state(dirty=False):
-    question = {"number": 1, "text": f"Who owns the weekly plan? {SENTINEL}", "section": "Opening",
-                "status": "answered" if dirty else "open", "decided_by": "jev" if dirty else None,
-                "asked": dirty, "asked_line": 0 if dirty else None}
-    body = {"questions": [question], "names": [SENTINEL], "loose": [
-        {"key_": "f1", "text": SENTINEL, "source": "live", "status": "open"}] if dirty else [],
-            "lines": [{"id": 0, "speaker": "You", "text": f"Hello there {SENTINEL}", "start": 0.0, "end": 1.0}],
-            "started": "2099-01-01T00:00:00"}
+    question = {
+        "number": 1,
+        "text": f"Who owns the weekly plan? {SENTINEL}",
+        "section": "Opening",
+        "status": "answered" if dirty else "open",
+        "decided_by": "jev" if dirty else None,
+        "asked": dirty,
+        "asked_line": 0 if dirty else None,
+    }
+    body = {
+        "questions": [question],
+        "names": [SENTINEL],
+        "loose": [{"key_": "f1", "text": SENTINEL, "source": "live", "status": "open"}]
+        if dirty
+        else [],
+        "lines": [
+            {
+                "id": 0,
+                "speaker": "You",
+                "text": f"Hello there {SENTINEL}",
+                "start": 0.0,
+                "end": 1.0,
+            }
+        ],
+        "started": "2099-01-01T00:00:00",
+    }
     return body
 
 
 def recorded_call(model="m", started="2020-01-01T00:00:00", lines=None):
     """A saved call from Session.record(). The model lives in usage. The host is not stored."""
     from datetime import datetime
+
+    import callcoach.app as appmod
     from callcoach.app import Session
     from callcoach.questions import Question
-    import callcoach.app as appmod
+
     appmod.jev = None
     session = Session()
     session.call_id = "invented"
     session.title = "Invented"
     session.questions_path = Path("invented.md")
     session.state = "saved"
-    session.started = datetime.fromisoformat(started) if isinstance(started, str) else None
-    session.questions = [Question(number=1, text="Who owns the weekly plan?", section="Opening")]
+    session.started = (
+        datetime.fromisoformat(started) if isinstance(started, str) else None
+    )
+    session.questions = [
+        Question(number=1, text="Who owns the weekly plan?", section="Opening")
+    ]
     session.lines = list(lines or [])
     session.usage = {
-        "attempts": 0, "requests": 0, "failed": 0, "missing_usage": 0,
-        "input_tokens": 0, "output_tokens": 0, "by_purpose": {},
-        "estimated_cost_usd": 0.0, "cost_complete": True,
-        "price_per_million_input": 0.0, "model": model, "scoring": "2026-12-11.1",
+        "attempts": 0,
+        "requests": 0,
+        "failed": 0,
+        "missing_usage": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "by_purpose": {},
+        "estimated_cost_usd": 0.0,
+        "cost_complete": True,
+        "price_per_million_input": 0.0,
+        "model": model,
+        "scoring": "2026-12-11.1",
     }
     return session.record()
 
 
 def replay_record(payload, mtime=None, model="m"):
     import os
+
     with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
         folder = Path(folder)
         state_path = folder / "state.json"
         state_path.write_text(json.dumps(payload), encoding="utf-8")
         cfg = folder / "config.json"
-        cfg.write_text(json.dumps({"jev": {"url": "https://broker.example/v1/systemone", "model": model}}) + "\n",
-                       encoding="utf-8")
+        cfg.write_text(
+            json.dumps(
+                {"jev": {"url": "https://broker.example/v1/systemone", "model": model}}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         if mtime is not None:
             os.utime(cfg, (mtime, mtime))
         env = os_env(None)
         env["CALL_COACH_CONFIG"] = str(cfg)
-        return subprocess.run([sys.executable, str(SCRIPT), str(state_path), "--planned-minutes", "30"],
-                              cwd=ROOT, capture_output=True, text=True, env=env)
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), str(state_path), "--planned-minutes", "30"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
 
 
 def run(payload, extra=None, env=None):
@@ -89,11 +140,14 @@ def run(payload, extra=None, env=None):
         if extra:
             command.extend(extra)
         child = os_env(env)
-        return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, env=child)
+        return subprocess.run(
+            command, cwd=ROOT, capture_output=True, text=True, env=child, check=False
+        )
 
 
 def os_env(extra):
     import os
+
     env = dict(os.environ)
     env["CALL_COACH_REPLAY_STUB"] = "1"
     env["CALL_COACH_CONFIG"] = str(ROOT / "tests" / "invented-config.json")
@@ -111,7 +165,9 @@ class ReplayScriptTests(unittest.TestCase):
         self.assertNotIn(SENTINEL, result.stdout)
         self.assertNotIn(SENTINEL, result.stderr)
         for line in result.stdout.splitlines():
-            self.assertTrue(any(__import__("re").match(pat, line) for pat in module.ALLOW), line)
+            self.assertTrue(
+                any(__import__("re").match(pat, line) for pat in module.ALLOW), line
+            )
 
     def test_forced_exception_hides_the_message(self):
         result = run(state(), env={"CALL_COACH_REPLAY_STUB": "explode"})
@@ -124,8 +180,14 @@ class ReplayScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
             path = Path(folder) / "state.json"
             path.write_text("{", encoding="utf-8")
-            result = subprocess.run([sys.executable, str(SCRIPT), str(path), "--planned-minutes", "30"],
-                                    cwd=ROOT, capture_output=True, text=True, env=os_env({"CALL_COACH_REPLAY_STUB": "1"}))
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), str(path), "--planned-minutes", "30"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                env=os_env({"CALL_COACH_REPLAY_STUB": "1"}),
+                check=False,
+            )
         self.assertEqual(result.returncode, 2)
         self.assertIn("RESULT ERROR class=JSONDecodeError", result.stdout)
         self.assertNotIn("{", result.stdout)
@@ -139,12 +201,22 @@ class ReplayScriptTests(unittest.TestCase):
     def test_trace_lines_match_allowlist(self):
         module = load()
         payload = state()
-        payload["lines"] = [{"id": 0, "speaker": "You",
-                             "text": f"Who owns the weekly plan for the whole team this year? {SENTINEL}",
-                             "start": 0.0, "end": 1.0}]
-        result = run(payload, extra=["--trace", "1"], env={"CALL_COACH_REPLAY_STUB": "match"})
+        payload["lines"] = [
+            {
+                "id": 0,
+                "speaker": "You",
+                "text": f"Who owns the weekly plan for the whole team this year? {SENTINEL}",
+                "start": 0.0,
+                "end": 1.0,
+            }
+        ]
+        result = run(
+            payload, extra=["--trace", "1"], env={"CALL_COACH_REPLAY_STUB": "match"}
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        traces = [line for line in result.stdout.splitlines() if line.startswith("TRACE ")]
+        traces = [
+            line for line in result.stdout.splitlines() if line.startswith("TRACE ")
+        ]
         self.assertTrue(traces)
         for line in traces:
             self.assertTrue(__import__("re").match(module.ALLOW[-2], line), line)
@@ -162,13 +234,29 @@ class ReplayScriptTests(unittest.TestCase):
 
     def test_open_window_lens_reaches_the_last_line(self):
         payload = asked_state()
-        payload["lines"].extend([
-            {"id": 1, "speaker": "Them", "text": f"The owner is {SENTINEL}", "start": 2.0, "end": 3.0},
-            {"id": 2, "speaker": "Them", "text": f"Still talking {SENTINEL}", "start": 4.0, "end": 5.0},
-        ])
+        payload["lines"].extend(
+            [
+                {
+                    "id": 1,
+                    "speaker": "Them",
+                    "text": f"The owner is {SENTINEL}",
+                    "start": 2.0,
+                    "end": 3.0,
+                },
+                {
+                    "id": 2,
+                    "speaker": "Them",
+                    "text": f"Still talking {SENTINEL}",
+                    "start": 4.0,
+                    "end": 5.0,
+                },
+            ]
+        )
         result = run(payload, env={"CALL_COACH_REPLAY_STUB": "match"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        question = next(line for line in result.stdout.splitlines() if line.startswith("Q n=1 "))
+        question = next(
+            line for line in result.stdout.splitlines() if line.startswith("Q n=1 ")
+        )
         self.assertIn("lens=3", question)
         self.assertIn("COUNT ticks_auto=", result.stdout)
         self.assertIn("COUNT ticks_checked=", result.stdout)
@@ -178,8 +266,15 @@ class ReplayScriptTests(unittest.TestCase):
 
     def test_generic_counts_split_listed_from_off_list(self):
         payload = state()
-        payload["lines"] = [{"id": 0, "speaker": "You", "text": "Can you see my screen?",
-                             "start": 0.0, "end": 1.0}]
+        payload["lines"] = [
+            {
+                "id": 0,
+                "speaker": "You",
+                "text": "Can you see my screen?",
+                "start": 0.0,
+                "end": 1.0,
+            }
+        ]
         listed = run(payload, env={"CALL_COACH_REPLAY_STUB": "match"})
         self.assertEqual(listed.returncode, 1, listed.stdout + listed.stderr)
         self.assertIn("COUNT generic_listed=0", listed.stdout)
@@ -194,7 +289,9 @@ class ReplayScriptTests(unittest.TestCase):
 
     def test_every_tally_count_prints_when_the_gate_fails(self):
         import re
+
         from callcoach.app import off_topic_tally
+
         module = load()
         counts = off_topic_tally([])
         self.assertIn("tick_window_over_cap", counts)
@@ -213,18 +310,37 @@ class ReplayScriptTests(unittest.TestCase):
             folder = Path(folder)
             cfg = folder / "config.json"
             secret = folder / "missing-broker-secret"
-            cfg.write_text(json.dumps({"jev": {
-                "url": "https://broker.example/v1/systemone",
-                "broker_secret_file": str(secret),
-            }}), encoding="utf-8")
+            cfg.write_text(
+                json.dumps(
+                    {
+                        "jev": {
+                            "url": "https://broker.example/v1/systemone",
+                            "broker_secret_file": str(secret),
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
             before = cfg.read_bytes()
             state_path = folder / "state.json"
             state_path.write_text(json.dumps(state()), encoding="utf-8")
             env = os_env(None)
             env.pop("CALL_COACH_REPLAY_STUB", None)
             env["CALL_COACH_CONFIG"] = str(cfg)
-            result = subprocess.run([sys.executable, str(SCRIPT), str(state_path), "--planned-minutes", "30"],
-                                    cwd=ROOT, capture_output=True, text=True, env=env)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    str(state_path),
+                    "--planned-minutes",
+                    "30",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
             unchanged = cfg.read_bytes() == before
         self.assertTrue(unchanged)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -234,7 +350,9 @@ class ReplayScriptTests(unittest.TestCase):
         self.assertNotIn("missing-broker-secret", result.stdout)
         self.assertNotIn(SENTINEL, result.stdout + result.stderr)
         self.assertIn("COUNT settings_loaded=1", result.stdout)
-        results = [line for line in result.stdout.splitlines() if line.startswith("RESULT ")]
+        results = [
+            line for line in result.stdout.splitlines() if line.startswith("RESULT ")
+        ]
         self.assertEqual(results, ["RESULT ERROR class=JevOff"])
 
     def test_engaged_fails_expect_when_no_request(self):
@@ -249,8 +367,11 @@ class ReplayScriptTests(unittest.TestCase):
 
     def test_guard_aborts_on_changed_host_and_body(self):
         module = load()
-        self.assertEqual(module._live_body_keys(), frozenset({"model", "state", "questions"}))
+        self.assertEqual(
+            module._live_body_keys(), frozenset({"model", "state", "questions"})
+        )
         from callcoach import app
+
         saved = dict(app.config)
         try:
             app.config.clear()
@@ -287,12 +408,17 @@ class ReplayScriptTests(unittest.TestCase):
             asyncio.run(stand._ask("answers", "s", {}))
         self.assertEqual(len(posted), 1)
         with self.assertRaises(module.ReplayAbort):
-            asyncio.run(stand.client.post("https://broker.example/v1/systemone",
-                                          json={"model": "m", "state": "s", "extra": 1}))
+            asyncio.run(
+                stand.client.post(
+                    "https://broker.example/v1/systemone",
+                    json={"model": "m", "state": "s", "extra": 1},
+                )
+            )
         self.assertEqual(len(posted), 1)
 
     def test_req_lines_match_allowlist(self):
         import re
+
         module = load()
         result = run(state())
         reqs = [line for line in result.stdout.splitlines() if line.startswith("REQ ")]
@@ -301,12 +427,18 @@ class ReplayScriptTests(unittest.TestCase):
         for line in reqs:
             self.assertTrue(re.match(pattern, line), line)
         names = {line.split()[1].split("=")[0] for line in reqs}
-        self.assertEqual(names, {module._req_name(purpose) for purpose in module.KNOWN_PURPOSES})
+        self.assertEqual(
+            names, {module._req_name(purpose) for purpose in module.KNOWN_PURPOSES}
+        )
 
     def test_caps_cannot_rise_above_the_ceiling(self):
         import os
+
         module = load()
-        saved = {name: os.environ.get(name) for name in ("REPLAY_MAX_ATTEMPTS", "REPLAY_MAX_TOKENS")}
+        saved = {
+            name: os.environ.get(name)
+            for name in ("REPLAY_MAX_ATTEMPTS", "REPLAY_MAX_TOKENS")
+        }
         try:
             os.environ["REPLAY_MAX_ATTEMPTS"] = "999999"
             os.environ["REPLAY_MAX_TOKENS"] = "99999999"
@@ -353,10 +485,13 @@ class ReplayScriptTests(unittest.TestCase):
 
     def _posting_client(self, module, folder):
         import os
+
         posted = []
         cfg = Path(folder) / "config.json"
-        cfg.write_text('{"jev": {"url": "https://broker.example/v1/systemone", "model": "m"}}\n',
-                       encoding="utf-8")
+        cfg.write_text(
+            '{"jev": {"url": "https://broker.example/v1/systemone", "model": "m"}}\n',
+            encoding="utf-8",
+        )
         os.environ["CALL_COACH_CONFIG"] = str(cfg)
         os.environ.pop("CALL_COACH_REPLAY_STUB", None)
         module._settings_before = None
@@ -390,13 +525,19 @@ class ReplayScriptTests(unittest.TestCase):
 
     def test_settings_changed_before_the_first_post_sends_nothing(self):
         import os
+
         module = load()
-        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        saved = {
+            name: os.environ.get(name)
+            for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")
+        }
         try:
             with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
                 cfg, posted, stand = self._posting_client(module, folder)
-                cfg.write_text('{"jev": {"url": "https://broker.example/v1/systemone", "model": "other"}}\n',
-                               encoding="utf-8")
+                cfg.write_text(
+                    '{"jev": {"url": "https://broker.example/v1/systemone", "model": "other"}}\n',
+                    encoding="utf-8",
+                )
                 with self.assertRaises(module.ReplayAbort):
                     asyncio.run(stand._ask("answers", "s", {}))
                 self.assertEqual(posted, [])
@@ -409,15 +550,21 @@ class ReplayScriptTests(unittest.TestCase):
 
     def test_settings_changed_between_posts_sends_no_further_post(self):
         import os
+
         module = load()
-        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        saved = {
+            name: os.environ.get(name)
+            for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")
+        }
         try:
             with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
                 cfg, posted, stand = self._posting_client(module, folder)
                 asyncio.run(stand._ask("answers", "s", {}))
                 self.assertEqual(len(posted), 1)
-                cfg.write_text('{"jev": {"url": "https://broker.example/v1/systemone", "model": "other"}}\n',
-                               encoding="utf-8")
+                cfg.write_text(
+                    '{"jev": {"url": "https://broker.example/v1/systemone", "model": "other"}}\n',
+                    encoding="utf-8",
+                )
                 with self.assertRaises(module.ReplayAbort):
                     asyncio.run(stand._ask("answers", "s", {}))
                 self.assertEqual(len(posted), 1)
@@ -431,6 +578,7 @@ class ReplayScriptTests(unittest.TestCase):
     def test_settings_changed_and_restored_does_not_pass(self):
         import logging
         import os
+
         module = load()
         captured = []
         original_emit = module.emit
@@ -440,8 +588,15 @@ class ReplayScriptTests(unittest.TestCase):
             original_emit(line)
 
         module.emit = wrapped
-        saved = {name: os.environ.get(name) for name in (
-            "CALL_COACH_HOME", "CALL_COACH_CLIENTS_DIR", "CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        saved = {
+            name: os.environ.get(name)
+            for name in (
+                "CALL_COACH_HOME",
+                "CALL_COACH_CLIENTS_DIR",
+                "CALL_COACH_CONFIG",
+                "CALL_COACH_REPLAY_STUB",
+            )
+        }
         try:
             with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
                 folder = Path(folder)
@@ -459,8 +614,11 @@ class ReplayScriptTests(unittest.TestCase):
                         module._note_settings()
                     finally:
                         cfg.write_text(original, encoding="utf-8")
-                    return {"generic": {"listed": 0, "followup": 0, "offlist": 0},
-                            "closing_before": 0, "settings_loaded": 1}
+                    return {
+                        "generic": {"listed": 0, "followup": 0, "offlist": 0},
+                        "closing_before": 0,
+                        "settings_loaded": 1,
+                    }
 
                 module._run = fake
                 code = module.main([str(path), "--planned-minutes", "30"])
@@ -487,12 +645,18 @@ class ReplayScriptTests(unittest.TestCase):
 
     def test_recorded_provenance_mismatch_aborts_before_a_post(self):
         import os
+
         module = load()
-        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        saved = {
+            name: os.environ.get(name)
+            for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")
+        }
         try:
             with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
-                cfg, posted, stand = self._posting_client(module, folder)
-                module._read_provenance({"sends_text_to": "elsewhere.example", "usage": {"model": "m"}})
+                _cfg, posted, stand = self._posting_client(module, folder)
+                module._read_provenance(
+                    {"sends_text_to": "elsewhere.example", "usage": {"model": "m"}}
+                )
                 with self.assertRaises(module.ReplayAbort):
                     asyncio.run(stand._ask("answers", "s", {}))
                 self.assertEqual(posted, [])
@@ -509,12 +673,18 @@ class ReplayScriptTests(unittest.TestCase):
         self.assertIn("RESULT ABORT", result.stdout)
         self.assertNotIn("RESULT PASS", result.stdout)
         self.assertNotIn("USAGE ", result.stdout)
-        self.assertFalse(any(line.startswith("REQ ") for line in result.stdout.splitlines()))
+        self.assertFalse(
+            any(line.startswith("REQ ") for line in result.stdout.splitlines())
+        )
 
     def test_recorded_model_mismatch_sends_nothing(self):
         import os
+
         module = load()
-        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        saved = {
+            name: os.environ.get(name)
+            for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")
+        }
         try:
             with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
                 cfg, posted, stand = self._posting_client(module, folder)
@@ -534,13 +704,20 @@ class ReplayScriptTests(unittest.TestCase):
                     os.environ.pop(name, None)
                 else:
                     os.environ[name] = value
-        result = replay_record(recorded_call(model="other", started="2020-01-01T00:00:00"), mtime=1_000_000_000)
+        result = replay_record(
+            recorded_call(model="other", started="2020-01-01T00:00:00"),
+            mtime=1_000_000_000,
+        )
         self._assert_no_requests(result)
 
     def test_settings_modified_after_call_start_sends_nothing(self):
         import os
+
         module = load()
-        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        saved = {
+            name: os.environ.get(name)
+            for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")
+        }
         try:
             with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
                 _cfg, posted, _stand = self._posting_client(module, folder)
@@ -562,8 +739,12 @@ class ReplayScriptTests(unittest.TestCase):
 
     def test_unreadable_start_time_sends_nothing(self):
         import os
+
         module = load()
-        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        saved = {
+            name: os.environ.get(name)
+            for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")
+        }
         try:
             with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
                 _cfg, posted, _stand = self._posting_client(module, folder)
@@ -580,14 +761,20 @@ class ReplayScriptTests(unittest.TestCase):
                     os.environ.pop(name, None)
                 else:
                     os.environ[name] = value
-        result = replay_record(recorded_call(model="m", started=None), mtime=1_000_000_000)
+        result = replay_record(
+            recorded_call(model="m", started=None), mtime=1_000_000_000
+        )
         self.assertIn("COUNT provenance_established=0", result.stdout)
         self._assert_no_requests(result)
 
     def test_matching_model_and_older_settings_proceed(self):
         import os
+
         module = load()
-        saved = {name: os.environ.get(name) for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        saved = {
+            name: os.environ.get(name)
+            for name in ("CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")
+        }
         try:
             with tempfile.TemporaryDirectory(dir=ROOT / "tests") as folder:
                 cfg, posted, stand = self._posting_client(module, folder)
@@ -607,9 +794,19 @@ class ReplayScriptTests(unittest.TestCase):
                     os.environ.pop(name, None)
                 else:
                     os.environ[name] = value
-        lines = [{"id": 0, "speaker": "You", "text": "Who owns the weekly plan?", "start": 0.0, "end": 1.0}]
-        result = replay_record(recorded_call(model="m", started="2020-01-01T00:00:00", lines=lines),
-                               mtime=1_000_000_000)
+        lines = [
+            {
+                "id": 0,
+                "speaker": "You",
+                "text": "Who owns the weekly plan?",
+                "start": 0.0,
+                "end": 1.0,
+            }
+        ]
+        result = replay_record(
+            recorded_call(model="m", started="2020-01-01T00:00:00", lines=lines),
+            mtime=1_000_000_000,
+        )
         self.assertIn("COUNT provenance_established=1", result.stdout)
         self.assertNotIn("RESULT ABORT", result.stdout)
         self.assertNotIn("requests=0", result.stdout)
@@ -631,6 +828,7 @@ class ReplayScriptTests(unittest.TestCase):
     def test_reset_clears_nested_followups(self):
         from callcoach import app
         from callcoach.questions import Followup, Question
+
         module = load()
         parent = Question(number=1, text="Who owns the weekly plan?", section="Opening")
         child = Followup(text="What did you mean by that?", key_="1.1")
@@ -654,7 +852,9 @@ class ReplayScriptTests(unittest.TestCase):
     def test_main_is_not_pass_when_a_mandatory_gate_fails(self):
         import logging
         import os
+
         from callcoach.questions import Question
+
         module = load()
         captured = []
         original = module.emit
@@ -664,25 +864,44 @@ class ReplayScriptTests(unittest.TestCase):
             original(line)
 
         module.emit = wrapped
-        saved_env = {name: os.environ.get(name) for name in (
-            "CALL_COACH_HOME", "CALL_COACH_CLIENTS_DIR", "CALL_COACH_CONFIG", "CALL_COACH_REPLAY_STUB")}
+        saved_env = {
+            name: os.environ.get(name)
+            for name in (
+                "CALL_COACH_HOME",
+                "CALL_COACH_CLIENTS_DIR",
+                "CALL_COACH_CONFIG",
+                "CALL_COACH_REPLAY_STUB",
+            )
+        }
 
         def install(mutate):
             async def fake(app_, state, planned, traced):
-                question = Question(number=1, text="Who owns the weekly plan?", section="Opening")
+                question = Question(
+                    number=1, text="Who owns the weekly plan?", section="Opening"
+                )
                 app_.session = app_.Session()
                 app_.session.questions = [question]
                 question.windows = [[0, 1]]
 
                 class Jev:
                     def usage(self):
-                        return {"attempts": 1, "requests": 1, "failed": 0, "missing_usage": 0,
-                                "input_tokens": 0, "output_tokens": 0, "by_purpose": {},
-                                "estimated_cost_usd": 0}
+                        return {
+                            "attempts": 1,
+                            "requests": 1,
+                            "failed": 0,
+                            "missing_usage": 0,
+                            "input_tokens": 0,
+                            "output_tokens": 0,
+                            "by_purpose": {},
+                            "estimated_cost_usd": 0,
+                        }
 
                 app_.jev = Jev()
-                stats = {"generic": {"listed": 0, "followup": 0, "offlist": 0},
-                         "closing_before": 0, "settings_loaded": 1}
+                stats = {
+                    "generic": {"listed": 0, "followup": 0, "offlist": 0},
+                    "closing_before": 0,
+                    "settings_loaded": 1,
+                }
                 mutate(app_, stats)
                 return stats
 
@@ -698,11 +917,18 @@ class ReplayScriptTests(unittest.TestCase):
                 os.environ["CALL_COACH_REPLAY_STUB"] = "1"
                 cases = {
                     "baseline": lambda app_, stats: None,
-                    "generic": lambda app_, stats: stats["generic"].__setitem__("listed", 1),
-                    "closing": lambda app_, stats: stats.__setitem__("closing_before", 1),
-                    "config": lambda app_, stats: config.write_text("{}\n ", encoding="utf-8"),
-                    "state": lambda app_, stats: path.write_text(path.read_text(encoding="utf-8") + "\n",
-                                                                encoding="utf-8"),
+                    "generic": lambda app_, stats: stats["generic"].__setitem__(
+                        "listed", 1
+                    ),
+                    "closing": lambda app_, stats: stats.__setitem__(
+                        "closing_before", 1
+                    ),
+                    "config": lambda app_, stats: config.write_text(
+                        "{}\n ", encoding="utf-8"
+                    ),
+                    "state": lambda app_, stats: path.write_text(
+                        path.read_text(encoding="utf-8") + "\n", encoding="utf-8"
+                    ),
                     "dropped": lambda app_, stats: module.emit("not-allowlisted"),
                     "tally": lambda app_, stats: (
                         setattr(app_.session.questions[0], "status", "answered"),
@@ -716,9 +942,19 @@ class ReplayScriptTests(unittest.TestCase):
                     captured.clear()
                     install(mutate)
                     code = module.main([str(path), "--planned-minutes", "30"])
-                    results[name] = (code, [line for line in captured if line.startswith("RESULT")])
+                    results[name] = (
+                        code,
+                        [line for line in captured if line.startswith("RESULT")],
+                    )
                 self.assertEqual(results["baseline"][1], ["RESULT PASS"], results)
-                for name in ("generic", "closing", "config", "state", "dropped", "tally"):
+                for name in (
+                    "generic",
+                    "closing",
+                    "config",
+                    "state",
+                    "dropped",
+                    "tally",
+                ):
                     self.assertNotIn("RESULT PASS", results[name][1], name)
                     self.assertNotEqual(results[name][0], 0, name)
         finally:

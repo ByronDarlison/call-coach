@@ -44,12 +44,16 @@ class OwnerShellTests(unittest.TestCase):
     def test_narrow_width_has_two_tabs_for_questions_and_transcript(self):
         self.assertRegex(self.page, r'id="tab-questions"[^>]*>Questions</button>')
         self.assertRegex(self.page, r'id="tab-transcript"[^>]*>Transcript</button>')
-        narrow = self.page.split("@media (max-width: 760px)", 1)[1].split("@media", 1)[0]
+        narrow = self.page.split("@media (max-width: 760px)", 1)[1].split("@media", 1)[
+            0
+        ]
         self.assertIn(".ptabs { display: flex;", narrow)
         self.assertIn("body.pane-transcript #question-pane", narrow)
         self.assertIn("body:not(.pane-transcript) #transcript-pane", narrow)
 
     def test_setup_card_is_open_when_the_call_is_not_live(self):
         self.assertIn('<details id="call-setup" open>', self.page)
-        place = self.page.split("function placeSetup(live)", 1)[1].split("function renderHeader", 1)[0]
+        place = self.page.split("function placeSetup(live)", 1)[1].split(
+            "function renderHeader", 1
+        )[0]
         self.assertIn("if (!live) setup.open = true;", place)

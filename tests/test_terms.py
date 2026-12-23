@@ -27,7 +27,10 @@ class TermsParseTests(unittest.TestCase):
         parsed = parse_questions(FILE)
         self.assertEqual(parsed.terms, ["Northwind", "Ada Quinn", "What is your name?"])
         self.assertEqual([q.section for q in parsed.questions], ["Work"])
-        self.assertEqual(parsed.questions[0].text, "What would make next quarter a win?; and who owns it?")
+        self.assertEqual(
+            parsed.questions[0].text,
+            "What would make next quarter a win?; and who owns it?",
+        )
         sent = json.dumps(JevClient._score_questions(parsed.questions[0], True))
         self.assertNotIn("Northwind", sent)
         self.assertNotIn("Ada Quinn", sent)
@@ -37,7 +40,9 @@ class TermsParseTests(unittest.TestCase):
         self.assertIn("never scored", readme)
 
     def test_terms_after_the_last_questions_do_not_become_the_last_section(self):
-        parsed = parse_questions("## Closing\n1. What will you do?\n## Terms\n- Northwind\n")
+        parsed = parse_questions(
+            "## Closing\n1. What will you do?\n## Terms\n- Northwind\n"
+        )
         self.assertEqual(parsed.questions[0].section, "Closing")
         self.assertEqual(parsed.terms, ["Northwind"])
 
@@ -52,11 +57,19 @@ class TermsRequestTests(unittest.IsolatedAsyncioTestCase):
     def test_the_interviewer_request_carries_terms_as_context_not_as_a_question(self):
         parsed = parse_questions(FILE)
         jev = self.jev()
-        body = jev._interviewer_body("What would make next quarter a win?", [], parsed.questions, {}, parsed.terms)
+        body = jev._interviewer_body(
+            "What would make next quarter a win?",
+            [],
+            parsed.questions,
+            {},
+            parsed.terms,
+        )
         self.assertIn("Northwind", body["state"])
         self.assertIn("Ada Quinn", body["state"])
         self.assertNotIn("Northwind", json.dumps(body["questions"]))
-        bare = jev._interviewer_body("What would make next quarter a win?", [], parsed.questions, {}, None)
+        bare = jev._interviewer_body(
+            "What would make next quarter a win?", [], parsed.questions, {}, None
+        )
         self.assertNotIn("Names and terms", bare["state"])
 
     async def test_the_score_request_carries_terms_as_context_not_as_a_question(self):
@@ -78,15 +91,25 @@ class TermsRequestTests(unittest.IsolatedAsyncioTestCase):
 
 class WhisperPromptTests(unittest.TestCase):
     def pipeline(self, prompt):
-        return Pipeline(Path("/nonexistent"), Path("/nonexistent"), lambda _segment: None, lambda *_args: None,
-                        whisper_port=9, prompt=prompt)
+        return Pipeline(
+            Path("/nonexistent"),
+            Path("/nonexistent"),
+            lambda _segment: None,
+            lambda *_args: None,
+            whisper_port=9,
+            prompt=prompt,
+        )
 
     def test_the_whisper_command_uses_the_initial_prompt_for_a_terms_list(self):
-        command = self.pipeline("Northwind, Ada Quinn").whisper_command("whisper-server")
+        command = self.pipeline("Northwind, Ada Quinn").whisper_command(
+            "whisper-server"
+        )
         self.assertEqual(command[command.index("--prompt") + 1], "Northwind, Ada Quinn")
         self.assertIn("--carry-initial-prompt", command)
         self.assertNotIn("-p", command)
-        self.assertNotIn("--prompt", self.pipeline(None).whisper_command("whisper-server"))
+        self.assertNotIn(
+            "--prompt", self.pipeline(None).whisper_command("whisper-server")
+        )
 
 
 if __name__ == "__main__":

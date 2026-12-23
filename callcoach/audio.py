@@ -22,20 +22,26 @@ import struct
 import time
 import wave
 from array import array
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable
 
 import httpx
 
 RATE = 16_000
-SPEECH_RMS = 0.005  # tested on a quiet MacBook mic: speech 0.008 to 0.02, room noise about 0.002
+SPEECH_RMS = (
+    0.005  # tested on a quiet MacBook mic: speech 0.008 to 0.02, room noise about 0.002
+)
 MIN_SPEECH_SECONDS = 0.4  # shorter bursts are clicks and bumps, not words
 PAUSE_SECONDS = 1.0
-LEAD_IN_SECONDS = 1.0  # audio kept from before speech is detected, so soft starts are not cut
+LEAD_IN_SECONDS = (
+    1.0  # audio kept from before speech is detected, so soft starts are not cut
+)
 MAX_SECONDS = 12.0
 PARTIAL_EVERY = 1.5
-MAX_FRAME_SAMPLES = RATE * 2  # the helper sends about 10 ms at a time; anything this big is a broken stream
+MAX_FRAME_SAMPLES = (
+    RATE * 2
+)  # the helper sends about 10 ms at a time; anything this big is a broken stream
 STALL_SECONDS = 5.0  # both streams send frames continuously, even in silence
 BACKLOG_WARN_SECONDS = 30.0
 MAX_QUEUED_SECONDS = 120.0  # beyond this, speech is reported as not transcribed rather than held in memory
@@ -49,7 +55,8 @@ NOISE_PHRASES = {"you", "thank you", "thanks for watching", "bye"}
 NON_SPEECH = re.compile(
     r"[\[(*]\s*(?:blank[ _]audio|music[^\])*]*|silence|laugh\w*|applause|inaudible|noise|background noise|"
     r"static|sigh\w*|cough\w*|typing|clicking|beep\w*|no speech|sound|indistinct\w*|crosstalk)\s*[\])*]",
-    re.IGNORECASE)
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -59,13 +66,17 @@ class Segment:
     start: float
     end: float
     final: bool = True
-    cut: bool = False  # ended because the buffer was full, not because the speaker paused
+    cut: bool = (
+        False  # ended because the buffer was full, not because the speaker paused
+    )
     failed: bool = False  # speech that could not be transcribed
     raw: str = ""
 
 
 OnSegment = Callable[[Segment], Awaitable[None]]
-OnHealth = Callable[[str, str, str | None], Awaitable[None]]  # component, state, message
+OnHealth = Callable[
+    [str, str, str | None], Awaitable[None]
+]  # component, state, message
 
 
 def _rms(samples: array) -> float:
@@ -75,7 +86,9 @@ def _rms(samples: array) -> float:
 
 
 def _pcm16(samples: array) -> bytes:
-    return array("h", (max(-32768, min(32767, int(x * 32767))) for x in samples)).tobytes()
+    return array(
+        "h", (max(-32768, min(32767, int(x * 32767))) for x in samples)
+    ).tobytes()
 
 
 def _wav(samples: array) -> bytes:
@@ -117,7 +130,9 @@ class StreamBuffer:
         self.received = 0  # samples received on this stream since Start
         self.clock = 0.0  # seconds since Start (one clock for both streams) when the last frame arrived
         self.t0 = time.monotonic()
-        self.pending: dict[int, tuple[float, float]] = {}  # segment id -> (start, seconds), queued or in flight
+        self.pending: dict[
+            int, tuple[float, float]
+        ] = {}  # segment id -> (start, seconds), queued or in flight
         self.next_id = 0
         self.problem: str | None = None
         self.has_speech = False
@@ -125,13 +140,20 @@ class StreamBuffer:
         self.last_partial = 0.0
         self.last_frame = time.monotonic()
         self.speech_samples = 0
-        self.queue: asyncio.Queue[tuple[array, float, float, bool, float]] = asyncio.Queue()
+        self.queue: asyncio.Queue[tuple[int, array, float, float, bool, float]] = (
+            asyncio.Queue()
+        )
         self.queued_seconds = 0.0
         self.working = False
-        self.utterance = 0  # bumped at each finalize so a late partial cannot overwrite a final line
+        self.utterance = (
+            0  # bumped at each finalize so a late partial cannot overwrite a final line
+        )
         self.recording: wave.Wave_write | None = None
         if debug_folder:  # written as the call goes, not held in memory
-            path = Path(debug_folder) / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.speaker.lower()}.wav"
+            path = (
+                Path(debug_folder)
+                / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.speaker.lower()}.wav"
+            )
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             self.recording = wave.open(os.fdopen(fd, "wb"), "wb")
             self.recording.setnchannels(1)
@@ -154,7 +176,9 @@ class StreamBuffer:
         if self.recording:
             try:
                 self.recording.writeframes(_pcm16(chunk))
-            except OSError as exc:  # debug audio is optional: never let it stop the call
+            except (
+                OSError
+            ) as exc:  # debug audio is optional: never let it stop the call
                 self.problem = f"Debug audio stopped: {exc}"
                 self.recording = None
         if _rms(chunk) >= SPEECH_RMS:
@@ -176,7 +200,10 @@ class StreamBuffer:
         if speech < MIN_SPEECH_SECONDS:
             return None
         if self.queued_seconds + (end - start) > MAX_QUEUED_SECONDS:
-            return start, end  # bounded memory: report the gap instead of holding audio without limit
+            return (
+                start,
+                end,
+            )  # bounded memory: report the gap instead of holding audio without limit
         seg_id = self.next_id
         self.next_id += 1
         self.pending[seg_id] = (start, end - start)
@@ -194,9 +221,18 @@ class StreamBuffer:
 
 
 class Pipeline:
-    def __init__(self, capture_bin: Path, model: Path, on_segment: OnSegment, on_health: OnHealth,
-                 whisper_port: int | None = None, mic_id: str | None = None, app_id: str | None = None,
-                 use_mic: bool = True, prompt: str | None = None):
+    def __init__(
+        self,
+        capture_bin: Path,
+        model: Path,
+        on_segment: OnSegment,
+        on_health: OnHealth,
+        whisper_port: int | None = None,
+        mic_id: str | None = None,
+        app_id: str | None = None,
+        use_mic: bool = True,
+        prompt: str | None = None,
+    ):
         self.capture_bin = capture_bin
         self.model = model
         self.on_segment = on_segment
@@ -238,15 +274,30 @@ class Pipeline:
         except BaseException:
             await self.stop(drain=False)
             raise
-        self.tasks += [asyncio.create_task(self._segment_loop()), asyncio.create_task(self._watch())]
-        self.workers = [asyncio.create_task(self._worker(buf)) for buf in self.buffers.values()]
+        self.tasks += [
+            asyncio.create_task(self._segment_loop()),
+            asyncio.create_task(self._watch()),
+        ]
+        self.workers = [
+            asyncio.create_task(self._worker(buf)) for buf in self.buffers.values()
+        ]
 
     def whisper_command(self, whisper_bin: str) -> list[str]:
         """whisper-server arguments. --prompt is the installed server's initial prompt, used as a
         vocabulary hint. --carry-initial-prompt keeps that hint for later segments of the same call.
         -p is processors, not the prompt, so it is never used for terms."""
-        command = [whisper_bin, "-m", str(self.model), "--host", "127.0.0.1", "--port", str(self.port),
-                   "-nt", "-l", "en"]
+        command = [
+            whisper_bin,
+            "-m",
+            str(self.model),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(self.port),
+            "-nt",
+            "-l",
+            "en",
+        ]
         if self.prompt:
             command += ["--prompt", self.prompt, "--carry-initial-prompt"]
         return command
@@ -254,34 +305,56 @@ class Pipeline:
     async def _start_whisper(self) -> None:
         whisper_bin = shutil.which("whisper-server")
         if not whisper_bin:
-            raise RuntimeError("whisper-server not found; install it with: brew install whisper-cpp")
+            raise RuntimeError(
+                "whisper-server not found; install it with: brew install whisper-cpp"
+            )
         if not self.model.exists():
-            raise RuntimeError(f"Whisper model missing at {self.model}; run scripts/install.sh")
+            raise RuntimeError(
+                f"Whisper model missing at {self.model}; run scripts/install.sh"
+            )
         if port_in_use(self.port):
-            raise RuntimeError(f"Port {self.port} for whisper-server is already in use by another program.")
+            raise RuntimeError(
+                f"Port {self.port} for whisper-server is already in use by another program."
+            )
         self.whisper = await asyncio.create_subprocess_exec(
             *self.whisper_command(whisper_bin),
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-        self.tasks.append(asyncio.create_task(self._drain_log(self.whisper.stderr, self.whisper_log)))
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        self.tasks.append(
+            asyncio.create_task(self._drain_log(self.whisper.stderr, self.whisper_log))
+        )
         deadline = time.monotonic() + WHISPER_READY_SECONDS
         while True:
             if self.whisper.returncode is not None:
-                raise RuntimeError("whisper-server stopped while starting: " + self._tail(self.whisper_log))
+                raise RuntimeError(
+                    "whisper-server stopped while starting: "
+                    + self._tail(self.whisper_log)
+                )
             try:
-                resp = await self.client.get(f"http://127.0.0.1:{self.port}/health", timeout=2)
+                resp = await self.client.get(
+                    f"http://127.0.0.1:{self.port}/health", timeout=2
+                )
                 if resp.status_code == 200 and resp.json().get("status") == "ok":
                     break
             except (httpx.HTTPError, ValueError):
                 pass
             if time.monotonic() > deadline:
-                raise RuntimeError("whisper-server did not become ready: " + self._tail(self.whisper_log))
+                raise RuntimeError(
+                    "whisper-server did not become ready: "
+                    + self._tail(self.whisper_log)
+                )
             await asyncio.sleep(0.25)
         # Prove this process answers transcription requests, not just that something is listening.
         try:
-            await asyncio.wait_for(self._transcribe(array("f", [0.0]) * (RATE // 2)),
-                                   max(1.0, deadline - time.monotonic()))
+            await asyncio.wait_for(
+                self._transcribe(array("f", [0.0]) * (RATE // 2)),
+                max(1.0, deadline - time.monotonic()),
+            )
         except (asyncio.TimeoutError, httpx.HTTPError, ValueError) as exc:
-            raise RuntimeError(f"whisper-server is running but could not transcribe: {exc or 'timed out'}")
+            raise RuntimeError(
+                f"whisper-server is running but could not transcribe: {exc or 'timed out'}"
+            )
 
     async def _start_capture(self) -> None:
         args = []
@@ -292,29 +365,45 @@ class Pipeline:
         if not self.use_mic:
             args += ["--no-mic"]
         if not self.capture_bin.exists():
-            raise RuntimeError(f"Audio helper missing at {self.capture_bin}; run scripts/install.sh")
+            raise RuntimeError(
+                f"Audio helper missing at {self.capture_bin}; run scripts/install.sh"
+            )
         self.capture = await asyncio.create_subprocess_exec(
-            str(self.capture_bin), *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE)
+            str(self.capture_bin),
+            *args,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
         self.tasks.append(asyncio.create_task(self._read_capture_log()))
         self.reader = asyncio.create_task(self._read_capture())
         deadline = time.monotonic() + CAPTURE_READY_SECONDS
         try:
             await asyncio.wait_for(self.ready.wait(), CAPTURE_READY_SECONDS)
         except asyncio.TimeoutError:
-            raise RuntimeError("The audio helper did not start within 10 seconds. " + self._tail(self.capture_log))
+            raise RuntimeError(
+                "The audio helper did not start within 10 seconds. "
+                + self._tail(self.capture_log)
+            )
         if self.start_error:
             raise RuntimeError(self.start_error)
         # "capturing" is not enough: wait for real frames on every stream in use.
         wanted = [b for b in self.buffers.values() if b.tag != "M" or self.use_mic]
         while any(b.received == 0 for b in wanted):
             if self.capture.returncode is not None:
-                raise RuntimeError("The audio helper stopped: " + self._tail(self.capture_log))
+                raise RuntimeError(
+                    "The audio helper stopped: " + self._tail(self.capture_log)
+                )
             if time.monotonic() > deadline:
-                missing = " and ".join("the microphone" if b.tag == "M" else "the call audio"
-                                       for b in wanted if b.received == 0)
-                raise RuntimeError(f"No audio arrived from {missing}. Check the microphone choice, or run "
-                                   f"`call-coach doctor`.")
+                missing = " and ".join(
+                    "the microphone" if b.tag == "M" else "the call audio"
+                    for b in wanted
+                    if b.received == 0
+                )
+                raise RuntimeError(
+                    f"No audio arrived from {missing}. Check the microphone choice, or run "
+                    f"`call-coach doctor`."
+                )
             await asyncio.sleep(0.05)
 
     @staticmethod
@@ -337,7 +426,9 @@ class Pipeline:
                 self.start_error = permission_help(line)
                 self.ready.set()
         if not self.ready.is_set():
-            self.start_error = "The audio helper stopped: " + self._tail(self.capture_log)
+            self.start_error = "The audio helper stopped: " + self._tail(
+                self.capture_log
+            )
             self.ready.set()
 
     async def _read_capture(self) -> None:
@@ -349,7 +440,11 @@ class Pipeline:
                 tag = chr(header[0])
                 (count,) = struct.unpack("<I", header[1:])
                 if tag not in self.buffers or count > MAX_FRAME_SAMPLES:
-                    await self.on_health("capture", "failed", "The audio helper sent data Call Coach cannot read.")
+                    await self.on_health(
+                        "capture",
+                        "failed",
+                        "The audio helper sent data Call Coach cannot read.",
+                    )
                     return
                 payload = await reader.readexactly(count * 4)
                 chunk = array("f")
@@ -366,7 +461,9 @@ class Pipeline:
 
     def pending_start(self, speaker: str) -> float | None:
         """The earliest start of this speaker's speech not yet turned into text, or None."""
-        return next(b for b in self.buffers.values() if b.speaker == speaker).pending_start()
+        return next(
+            b for b in self.buffers.values() if b.speaker == speaker
+        ).pending_start()
 
     def speaking(self, speaker: str) -> bool:
         """True while this speaker has speech being buffered or waiting to be transcribed."""
@@ -387,23 +484,47 @@ class Pipeline:
             if self.stopping:
                 return
             if self.capture and self.capture.returncode is not None:
-                await report("capture", "failed", "Audio capture stopped: " + self._tail(self.capture_log)
-                             + ". The transcript so far is kept; press Stop, then Start to carry on.")
+                await report(
+                    "capture",
+                    "failed",
+                    "Audio capture stopped: "
+                    + self._tail(self.capture_log)
+                    + ". The transcript so far is kept; press Stop, then Start to carry on.",
+                )
                 continue
             if self.whisper and self.whisper.returncode is not None:
-                await report("whisper", "failed", "Transcription stopped: " + self._tail(self.whisper_log))
+                await report(
+                    "whisper",
+                    "failed",
+                    "Transcription stopped: " + self._tail(self.whisper_log),
+                )
                 continue
             now = time.monotonic()
-            stalled = [buf.speaker for buf in self.buffers.values()
-                       if (buf.tag != "M" or self.use_mic) and now - buf.last_frame > STALL_SECONDS]
+            stalled = [
+                buf.speaker
+                for buf in self.buffers.values()
+                if (buf.tag != "M" or self.use_mic)
+                and now - buf.last_frame > STALL_SECONDS
+            ]
             if stalled:
-                names = " and ".join("the microphone" if s == "You" else "the call audio" for s in stalled)
-                await report("capture", "degraded", f"No audio from {names} for over {int(STALL_SECONDS)} seconds.")
+                names = " and ".join(
+                    "the microphone" if s == "You" else "the call audio"
+                    for s in stalled
+                )
+                await report(
+                    "capture",
+                    "degraded",
+                    f"No audio from {names} for over {int(STALL_SECONDS)} seconds.",
+                )
             else:
                 await report("capture", "ok", None)
             behind = max(buf.queued_seconds for buf in self.buffers.values())
             if behind > BACKLOG_WARN_SECONDS:
-                await report("whisper", "degraded", f"Transcription is {int(behind)} seconds behind.")
+                await report(
+                    "whisper",
+                    "degraded",
+                    f"Transcription is {int(behind)} seconds behind.",
+                )
             elif reported.get("whisper", ("ok",))[0] != "failed":
                 await report("whisper", "ok", None)
 
@@ -420,16 +541,29 @@ class Pipeline:
                     dropped = buf.take(cut=False)
                 elif seconds >= MAX_SECONDS:
                     dropped = buf.take(cut=True)
-                elif (not buf.working and buf.queue.empty() and now - buf.last_partial >= PARTIAL_EVERY
-                      and seconds >= 1.0 and buf.speech_samples >= RATE * MIN_SPEECH_SECONDS):
+                elif (
+                    not buf.working
+                    and buf.queue.empty()
+                    and now - buf.last_partial >= PARTIAL_EVERY
+                    and seconds >= 1.0
+                    and buf.speech_samples >= RATE * MIN_SPEECH_SECONDS
+                ):
                     buf.last_partial = now
-                    task = asyncio.create_task(self._partial(buf, array("f", buf.samples), buf.utterance))
+                    task = asyncio.create_task(
+                        self._partial(buf, array("f", buf.samples), buf.utterance)
+                    )
                     self.partials.add(task)
                     task.add_done_callback(self.partials.discard)
                 if dropped:
-                    await self.on_health("whisper", "failed", "Transcription has fallen more than two minutes "
-                                         "behind; new speech is being skipped. Press Stop, then Start.")
-                    await self.on_segment(Segment(buf.speaker, "", dropped[0], dropped[1], failed=True))
+                    await self.on_health(
+                        "whisper",
+                        "failed",
+                        "Transcription has fallen more than two minutes "
+                        "behind; new speech is being skipped. Press Stop, then Start.",
+                    )
+                    await self.on_segment(
+                        Segment(buf.speaker, "", dropped[0], dropped[1], failed=True)
+                    )
 
     async def _partial(self, buf: StreamBuffer, samples: array, utterance: int) -> None:
         if buf.working:
@@ -443,7 +577,9 @@ class Pipeline:
             buf.working = False
         if utterance == buf.utterance and text and not self.stopping:
             end = buf.now_seconds
-            await self.on_segment(Segment(buf.speaker, text, end - len(samples) / RATE, end, final=False))
+            await self.on_segment(
+                Segment(buf.speaker, text, end - len(samples) / RATE, end, final=False)
+            )
 
     async def _worker(self, buf: StreamBuffer) -> None:
         while True:
@@ -461,12 +597,26 @@ class Pipeline:
                     except (httpx.HTTPError, ValueError, RuntimeError) as exc:
                         if attempt:
                             failed = True
-                            await self.on_health("whisper", "degraded", f"A segment could not be transcribed: {exc}")
+                            await self.on_health(
+                                "whisper",
+                                "degraded",
+                                f"A segment could not be transcribed: {exc}",
+                            )
                 text = clean(raw)
                 if text and is_noise(text, speech):
                     text = ""
                 if text or failed:
-                    await self.on_segment(Segment(buf.speaker, text, start, end, cut=cut, failed=failed, raw=raw))
+                    await self.on_segment(
+                        Segment(
+                            buf.speaker,
+                            text,
+                            start,
+                            end,
+                            cut=cut,
+                            failed=failed,
+                            raw=raw,
+                        )
+                    )
                 finished = True
             finally:
                 buf.working = False
@@ -479,7 +629,8 @@ class Pipeline:
         resp = await self.client.post(
             f"http://127.0.0.1:{self.port}/inference",
             files={"file": ("audio.wav", _wav(samples), "audio/wav")},
-            data={"response_format": "json", "temperature": "0.0"})
+            data={"response_format": "json", "temperature": "0.0"},
+        )
         resp.raise_for_status()
         body = resp.json()
         if not isinstance(body, dict) or not isinstance(body.get("text"), str):
@@ -502,7 +653,9 @@ class Pipeline:
                     pass
             if self.reader:
                 try:
-                    await asyncio.wait_for(asyncio.shield(self.reader), 3)  # read the frames already sent
+                    await asyncio.wait_for(
+                        asyncio.shield(self.reader), 3
+                    )  # read the frames already sent
                 except asyncio.TimeoutError:
                     self.reader.cancel()
                 except Exception as exc:
@@ -514,28 +667,45 @@ class Pipeline:
                     if buf.has_speech:
                         dropped = buf.take(cut=False)
                         if dropped:
-                            await self.on_segment(Segment(buf.speaker, "", dropped[0], dropped[1], failed=True))
+                            await self.on_segment(
+                                Segment(
+                                    buf.speaker, "", dropped[0], dropped[1], failed=True
+                                )
+                            )
                 try:
-                    await asyncio.wait_for(asyncio.gather(*(b.queue.join() for b in self.buffers.values())),
-                                           drain_seconds)
+                    await asyncio.wait_for(
+                        asyncio.gather(
+                            *(b.queue.join() for b in self.buffers.values())
+                        ),
+                        drain_seconds,
+                    )
                 except asyncio.TimeoutError:
                     for task in self.workers:
                         task.cancel()
                     await asyncio.gather(*self.workers, return_exceptions=True)
-                    left = [(b.speaker, start, seconds) for b in self.buffers.values()
-                            for start, seconds in b.pending.values()]  # queued and in flight
+                    left = [
+                        (b.speaker, start, seconds)
+                        for b in self.buffers.values()
+                        for start, seconds in b.pending.values()
+                    ]  # queued and in flight
                     for b in self.buffers.values():
                         b.pending.clear()
                     for speaker, start, seconds in sorted(left, key=lambda x: x[1]):
-                        await self.on_segment(Segment(speaker, "", start, start + seconds, failed=True))
-                    problems.append(f"{len(left)} piece(s) of speech ({sum(x[2] for x in left):.0f} s) were not "
-                                    f"transcribed before Stop timed out; they are marked in the transcript.")
+                        await self.on_segment(
+                            Segment(speaker, "", start, start + seconds, failed=True)
+                        )
+                    problems.append(
+                        f"{len(left)} piece(s) of speech ({sum(x[2] for x in left):.0f} s) were not "
+                        f"transcribed before Stop timed out; they are marked in the transcript."
+                    )
         except Exception as exc:
             problems.append(f"Stopping audio hit a problem: {exc}")
         finally:
             for task in self.tasks + self.workers + list(self.partials):
                 task.cancel()
-            await asyncio.gather(*self.tasks, *self.workers, *self.partials, return_exceptions=True)
+            await asyncio.gather(
+                *self.tasks, *self.workers, *self.partials, return_exceptions=True
+            )
             problems += [b.problem for b in self.buffers.values() if b.problem]
             for proc in (self.capture, self.whisper):
                 if proc and proc.returncode is None:
@@ -561,12 +731,20 @@ def permission_help(line: str) -> str:
     """Turn the helper's start failure into what the owner should do."""
     reason = line.split("could not start:")[-1].strip()
     if "is not running" in reason:
-        return (f"Could not capture the call audio: {reason}. Open that app, or choose All system sound, "
-                f"then press Start again.")
+        return (
+            f"Could not capture the call audio: {reason}. Open that app, or choose All system sound, "
+            f"then press Start again."
+        )
     host = os.environ.get("TERM_PROGRAM") or "the app that started Call Coach"
-    names = {"Apple_Terminal": "Terminal", "iTerm.app": "iTerm", "vscode": "Visual Studio Code"}
+    names = {
+        "Apple_Terminal": "Terminal",
+        "iTerm.app": "iTerm",
+        "vscode": "Visual Studio Code",
+    }
     host = names.get(host, host)
-    return (f"Could not start audio capture ({reason}). macOS may not "
-            f"have given Screen & System Audio Recording permission to {host}. Open System Settings > Privacy "
-            f"& Security > Screen & System Audio Recording, turn on {host}, quit and reopen it, then start "
-            f"Call Coach again. Run `call-coach doctor` to check.")
+    return (
+        f"Could not start audio capture ({reason}). macOS may not "
+        f"have given Screen & System Audio Recording permission to {host}. Open System Settings > Privacy "
+        f"& Security > Screen & System Audio Recording, turn on {host}, quit and reopen it, then start "
+        f"Call Coach again. Run `call-coach doctor` to check."
+    )

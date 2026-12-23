@@ -27,15 +27,20 @@ class LongCallStopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_recheck_past_the_budget_is_named_timed_out(self):
         s = session()
-        s.lines = [line(0, "You", "Who decides who goes, you or your team leaders?"),
-                   line(1, "Them", "I decide, every single time."),
-                   line(2, "You", "Who should be in the room for the planning day?"),
-                   line(3, "Them", "The two shift leads and the bookkeeper.")]
+        s.lines = [
+            line(0, "You", "Who decides who goes, you or your team leaders?"),
+            line(1, "Them", "I decide, every single time."),
+            line(2, "You", "Who should be in the room for the planning day?"),
+            line(3, "Them", "The two shift leads and the bookkeeper."),
+        ]
         app.mark_asked("1", s.lines[0])
         app.mark_asked("3", s.lines[2])
         q1 = s.questions[0]
         q1.decide("answered", "jev", 0.9)
-        q1.decision_lines = [0, 1]  # an automatic tick with later speech: it gets re-checked at Stop
+        q1.decision_lines = [
+            0,
+            1,
+        ]  # an automatic tick with later speech: it gets re-checked at Stop
         app.jev = SlowRecheck()
         problem = await app.final_scores(timeout=0.6)
         self.assertEqual(s.stop_pass, "timed out")

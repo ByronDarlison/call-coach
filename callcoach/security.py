@@ -80,45 +80,85 @@ class Guard:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        headers = {k.decode().lower(): v.decode(errors="replace") for k, v in scope.get("headers", [])}
+        headers = {
+            k.decode().lower(): v.decode(errors="replace")
+            for k, v in scope.get("headers", [])
+        }
         path, method = scope.get("path", ""), scope.get("method", "GET")
         if headers.get("host") not in self.hosts:
-            return await self._deny(send, 421, "Call Coach answers only on this Mac's loopback address.")
+            return await self._deny(
+                send, 421, "Call Coach answers only on this Mac's loopback address."
+            )
         origin = headers.get("origin")
         if origin and origin not in self.origins:
-            return await self._deny(send, 403, "Requests from other sites are not allowed.")
+            return await self._deny(
+                send, 403, "Requests from other sites are not allowed."
+            )
         if path == "/login":
             return await self._login(scope, send)
         if path.startswith("/mcp"):
             auth = headers.get("authorization", "")
-            kind = next((k for t, k in self.tokens.items() if hmac.compare_digest(auth, t)), None)
+            kind = next(
+                (k for t, k in self.tokens.items() if hmac.compare_digest(auth, t)),
+                None,
+            )
             if not kind:
-                return await self._deny(send, 401, "Missing or wrong Call Coach token. See README: Connect an AI.")
+                return await self._deny(
+                    send,
+                    401,
+                    "Missing or wrong Call Coach token. See README: Connect an AI.",
+                )
             scope.setdefault("state", {})["cc_scope"] = kind
             return await self.app(scope, receive, send)
         if path == "/" or path.startswith("/static/"):
             return await self.app(scope, receive, send)
         cookies = SimpleCookie(headers.get("cookie", ""))
-        signed_in = COOKIE in cookies and hmac.compare_digest(cookies[COOKIE].value, self.cookie)
+        signed_in = COOKIE in cookies and hmac.compare_digest(
+            cookies[COOKIE].value, self.cookie
+        )
         if not signed_in:
-            return await self._deny(send, 401, "Open Call Coach with `call-coach open` to sign this page in.")
+            return await self._deny(
+                send,
+                401,
+                "Open Call Coach with `call-coach open` to sign this page in.",
+            )
         if method not in ("GET", "HEAD") and headers.get("x-call-coach") != "1":
             return await self._deny(send, 403, "Missing X-Call-Coach header.")
         return await self.app(scope, receive, send)
 
     async def _login(self, scope, send):
-        code = (parse_qs(scope.get("query_string", b"").decode()).get("code") or [""])[0]
+        code = (parse_qs(scope.get("query_string", b"").decode()).get("code") or [""])[
+            0
+        ]
         if not take_login_code(code):
-            return await self._deny(send, 403, "That sign-in link has expired. Run `call-coach open` again.")
+            return await self._deny(
+                send, 403, "That sign-in link has expired. Run `call-coach open` again."
+            )
         cookie = f"{COOKIE}={self.cookie}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"
-        await send({"type": "http.response.start", "status": 303,
-                    "headers": [(b"location", b"/"), (b"set-cookie", cookie.encode()),
-                                (b"cache-control", b"no-store")]})
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 303,
+                "headers": [
+                    (b"location", b"/"),
+                    (b"set-cookie", cookie.encode()),
+                    (b"cache-control", b"no-store"),
+                ],
+            }
+        )
         await send({"type": "http.response.body", "body": b""})
 
     @staticmethod
     async def _deny(send, status: int, message: str):
         body = json.dumps({"ok": False, "error": message}).encode()
-        await send({"type": "http.response.start", "status": status,
-                    "headers": [(b"content-type", b"application/json"), (b"cache-control", b"no-store")]})
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"cache-control", b"no-store"),
+                ],
+            }
+        )
         await send({"type": "http.response.body", "body": body})

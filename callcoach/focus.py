@@ -21,7 +21,12 @@ SECTION = "focus for the next call"
 
 def private_file(name: str) -> Path:
     """A fixed file under client_root()/internal. The name is one segment, never a path."""
-    if not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\\" in name:
+    if (
+        not isinstance(name, str)
+        or name in ("", ".", "..")
+        or "/" in name
+        or "\\" in name
+    ):
         raise ValueError("The private file name is not valid.")
     return closeout.client_root() / "internal" / name
 
@@ -108,13 +113,27 @@ def resolve(reminders: list[str], *, no_client: bool) -> dict:
     """Questions-file reminders replace the patterns file. Any other state leaves the call usable."""
     chosen = [plain(item) for item in reminders if plain(item)]
     if any(len(item) > MAX_REMINDER_CHARS for item in chosen):
-        return {"state": "malformed", "items": [], "source": "questions", "no_client": bool(no_client)}
+        return {
+            "state": "malformed",
+            "items": [],
+            "source": "questions",
+            "no_client": bool(no_client),
+        }
     if chosen:
-        return {"state": "ok", "items": chosen[:MAX_REMINDERS], "source": "questions",
-                "no_client": bool(no_client)}
+        return {
+            "state": "ok",
+            "items": chosen[:MAX_REMINDERS],
+            "source": "questions",
+            "no_client": bool(no_client),
+        }
     state, text = read_private_text(PATTERNS_NAME)
     if state != "ok":
-        return {"state": state, "items": [], "source": "patterns", "no_client": bool(no_client)}
+        return {
+            "state": state,
+            "items": [],
+            "source": "patterns",
+            "no_client": bool(no_client),
+        }
     parsed = parse_patterns(text)
     parsed["source"] = "patterns"
     parsed["no_client"] = bool(no_client)

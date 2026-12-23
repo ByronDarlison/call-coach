@@ -1,7 +1,6 @@
 """Start, listen, fail and stop with stand-ins for the audio helper and whisper-server (tests/fakes)."""
 
 import asyncio
-import json
 import os
 import socket
 import unittest
@@ -21,7 +20,12 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.env = dict(os.environ)
         os.environ["PATH"] = f"{FAKES}{os.pathsep}{os.environ['PATH']}"
-        for key in ("FAKE_CAPTURE_MODE", "FAKE_WHISPER_MODE", "CALL_COACH_WHISPER_PORT", "CALL_COACH_NO_MIC"):
+        for key in (
+            "FAKE_CAPTURE_MODE",
+            "FAKE_WHISPER_MODE",
+            "CALL_COACH_WHISPER_PORT",
+            "CALL_COACH_NO_MIC",
+        ):
             os.environ.pop(key, None)
         folder = Path(os.environ["CALL_COACH_HOME"]) / f"q-{self.id().split('.')[-1]}"
         folder.mkdir(parents=True, exist_ok=True)
@@ -32,7 +36,12 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         model.write_bytes(b"fake")
         app.session = app.Session()
         app.config.clear()
-        app.config.update({"capture_bin": str(FAKES / "cc-capture"), "jev": {"api_key_env": "CC_NO_SUCH_KEY"}})
+        app.config.update(
+            {
+                "capture_bin": str(FAKES / "cc-capture"),
+                "jev": {"api_key_env": "CC_NO_SUCH_KEY"},
+            }
+        )
         app.jev = app.pipeline = None
         app.load_questions(self.questions)
 
@@ -141,6 +150,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 if calls["n"] == 1:
                     raise OSError("disk full")
             return real(path, text)
+
         store.write_atomic = flaky
         try:
             await app.stop_session()
@@ -166,7 +176,9 @@ class DoctorTests(unittest.TestCase):
     def test_doctor_reports_missing_permission(self):
         import contextlib
         import io
+
         from callcoach import doctor
+
         os.environ["FAKE_CAPTURE_MODE"] = "deny"
         out = io.StringIO()
         try:
@@ -175,7 +187,9 @@ class DoctorTests(unittest.TestCase):
         finally:
             os.environ.pop("FAKE_CAPTURE_MODE")
         self.assertEqual(code, 1)
-        self.assertIn("Screen & System Audio Recording permission: not given", out.getvalue())
+        self.assertIn(
+            "Screen & System Audio Recording permission: not given", out.getvalue()
+        )
 
 
 if __name__ == "__main__":

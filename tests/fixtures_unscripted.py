@@ -32,9 +32,19 @@ Length: 45
 
 
 def turn(id_, speaker, text):
-    return {"id": id_, "speaker": speaker, "text": text, "raw": text, "clock": "09:00:00",
-            "start": float(id_), "end": float(id_) + 0.5, "cut": False, "segments": 1,
-            "reviewed": True, "screened": True}
+    return {
+        "id": id_,
+        "speaker": speaker,
+        "text": text,
+        "raw": text,
+        "clock": "09:00:00",
+        "start": float(id_),
+        "end": float(id_) + 0.5,
+        "cut": False,
+        "segments": 1,
+        "reviewed": True,
+        "screened": True,
+    }
 
 
 def session(planned=45):
@@ -67,10 +77,14 @@ def journey():
         turn(2, "You", "Where should the next workshop be held this spring?"),
         turn(3, "You", "Who owns the weekly plan for the whole team?"),
         turn(4, "You", "What did the launch change for the team this quarter?"),
-        turn(5, "Them", "The launch moved the core product and the team noticed first."),
+        turn(
+            5, "Them", "The launch moved the core product and the team noticed first."
+        ),
         turn(6, "You", "Who owns the weekly plan once that window has closed?"),
         turn(7, "You", "How many staff joined this year from the new office?"),
-        turn(8, "You", "What budget was set for the launch and what was actually spent?"),
+        turn(
+            8, "You", "What budget was set for the launch and what was actually spent?"
+        ),
         turn(9, "You", "Who should we hire for the new team?"),
     ]
     for n in range(10, 80):

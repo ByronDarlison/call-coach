@@ -31,13 +31,18 @@ import json
 import os
 import sys
 from datetime import timedelta
+from typing import cast
 
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
+from mcp.types import TextContent
 
 from . import security
 
-URL = os.environ.get("CALL_COACH_URL", f"http://127.0.0.1:{os.environ.get('CALL_COACH_PORT', '4800')}/mcp")
+URL = os.environ.get(
+    "CALL_COACH_URL",
+    f"http://127.0.0.1:{os.environ.get('CALL_COACH_PORT', '4800')}/mcp",
+)
 SCOPE = "coach" if os.environ.get("CALL_COACH_SCOPE") == "coach" else "owner"
 
 
@@ -62,7 +67,7 @@ def parse_args(args: list[str], stdin=None) -> dict:
         if not isinstance(value, dict):
             raise UsageError("The JSON argument must be an object.")
         return check(value)
-    out = {}
+    out: dict[str, bool | int | str] = {}
     for arg in args:
         name, sep, value = arg.partition("=")
         if not sep or not name:
@@ -80,7 +85,11 @@ def parse_args(args: list[str], stdin=None) -> dict:
 def check(arguments: dict) -> dict:
     if "timeout_seconds" in arguments:
         value = arguments["timeout_seconds"]
-        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 300:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 1 <= value <= 300
+        ):
             raise UsageError("timeout_seconds must be a whole number from 1 to 300.")
     return arguments
 
@@ -92,31 +101,68 @@ def emit(payload: dict) -> None:
 async def run(tool: str, arguments: dict) -> int:
     headers = {"Authorization": f"Bearer {security.token(SCOPE)}"}
     # Stop can take a while: it drains transcription (30 s), reviews (30 s) and the last checks (60 s).
-    wait = {"wait_for_update": arguments.get("timeout_seconds", 120), "stop_call": 150, "start_call": 90}.get(tool, 60)
-    async with streamablehttp_client(URL, headers=headers, timeout=30,
-                                     sse_read_timeout=wait + 60) as (read, write, _):
-        async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=wait + 30)) as session:
-            await session.initialize()
-            if tool == "tools":
-                listed = await session.list_tools()
-                emit({"ok": True, "result": [{"name": t.name, "description": t.description,
-                                              "input": t.inputSchema} for t in listed.tools]})
-                return 0
-            result = await session.call_tool(tool, arguments)
-            texts = [c.text for c in result.content if getattr(c, "type", "") == "text"]
-            if result.isError:
-                emit({"ok": False, "error": {"kind": "tool", "message": "\n".join(texts)}})
-                return 1
-            payload = result.structuredContent if result.structuredContent is not None else (
-                json.loads(texts[0]) if len(texts) == 1 and texts[0][:1] in "[{" else "\n".join(texts))
-            if isinstance(payload, dict) and set(payload) == {"result"}:
-                payload = payload["result"]
-            emit({"ok": True, "result": payload})
+    wait = {
+        "wait_for_update": arguments.get("timeout_seconds", 120),
+        "stop_call": 150,
+        "start_call": 90,
+    }.get(tool, 60)
+    async with (
+        streamablehttp_client(
+            URL, headers=headers, timeout=30, sse_read_timeout=wait + 60
+        ) as (read, write, _),
+        ClientSession(
+            read, write, read_timeout_seconds=timedelta(seconds=wait + 30)
+        ) as session,
+    ):
+        await session.initialize()
+        if tool == "tools":
+            listed = await session.list_tools()
+            emit(
+                {
+                    "ok": True,
+                    "result": [
+                        {
+                            "name": t.name,
+                            "description": t.description,
+                            "input": t.inputSchema,
+                        }
+                        for t in listed.tools
+                    ],
+                }
+            )
             return 0
+        result = await session.call_tool(tool, arguments)
+        texts = [
+            cast(TextContent, c).text
+            for c in result.content
+            if getattr(c, "type", "") == "text"
+        ]
+        if result.isError:
+            emit(
+                {
+                    "ok": False,
+                    "error": {"kind": "tool", "message": "\n".join(texts)},
+                }
+            )
+            return 1
+        payload = (
+            result.structuredContent
+            if result.structuredContent is not None
+            else (
+                json.loads(texts[0])
+                if len(texts) == 1 and texts[0][:1] in "[{"
+                else "\n".join(texts)
+            )
+        )
+        if isinstance(payload, dict) and set(payload) == {"result"}:
+            payload = payload["result"]
+        emit({"ok": True, "result": payload})
+        return 0
 
 
 def _connection_error(exc: BaseException) -> bool:
     import httpx
+
     if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, ConnectionError)):
         return True
     return any(_connection_error(e) for e in getattr(exc, "exceptions", []))
@@ -137,8 +183,15 @@ def main() -> None:
         if isinstance(exc, KeyboardInterrupt):
             raise
         if _connection_error(exc):
-            emit({"ok": False, "error": {"kind": "unreachable",
-                                         "message": f"Could not reach Call Coach at {URL}. Is it running?"}})
+            emit(
+                {
+                    "ok": False,
+                    "error": {
+                        "kind": "unreachable",
+                        "message": f"Could not reach Call Coach at {URL}. Is it running?",
+                    },
+                }
+            )
             code = 2
         else:
             message = str(exc) or type(exc).__name__

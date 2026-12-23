@@ -24,13 +24,20 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from datetime import timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from . import cli, security, store
+
+if TYPE_CHECKING:
+    from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
+    from mcp.shared.message import SessionMessage
 
 BUNDLE = "com.darlison.callcoach.testspeaker"
 STEP_LIMIT = 40.0
@@ -148,8 +155,11 @@ def tick_list(snap: dict) -> list[int]:
         if not isinstance(item, dict):
             continue
         if item.get("answered") or item.get("status") == "answered":
+            number = item.get("number")
+            if number is None:
+                continue
             try:
-                numbers.append(int(item.get("number")))
+                numbers.append(int(number))
             except (TypeError, ValueError):
                 continue
     return sorted(set(numbers))
@@ -157,7 +167,9 @@ def tick_list(snap: dict) -> list[int]:
 
 def question_row(snap: dict, number: int) -> dict | None:
     for item in snap.get("questions") or []:
-        if isinstance(item, dict) and (item.get("number") == number or item.get("key") == str(number)):
+        if isinstance(item, dict) and (
+            item.get("number") == number or item.get("key") == str(number)
+        ):
             return item
     return None
 
@@ -176,11 +188,21 @@ def heard_label(speakers: list[str], before: int) -> str:
     return "missing"
 
 
-def step_line(number: int, expected: str, heard: str, ticks: list[int], hint: str, ask: str, ok: bool) -> str:
+def step_line(
+    number: int,
+    expected: str,
+    heard: str,
+    ticks: list[int],
+    hint: str | None,
+    ask: str | None,
+    ok: bool,
+) -> str:
     tick_text = ",".join(str(n) for n in ticks) if ticks else "none"
     mark = "PASS" if ok else "FAIL"
-    return (f"STEP {number}/6 speaker={expected} heard={heard} ticks={tick_text} "
-            f"hint={hint} ask-next={ask} {mark}")
+    return (
+        f"STEP {number}/6 speaker={expected} heard={heard} ticks={tick_text} "
+        f"hint={hint} ask-next={ask} {mark}"
+    )
 
 
 def pick_mic(mics: list, name: str) -> dict | None:
@@ -204,7 +226,11 @@ def _say_device(listing: str, name: str) -> str | None:
     for line in listing.splitlines():
         if folded not in line.casefold():
             continue
-        numbers = [token for token in line.replace("(", " ").replace(")", " ").split() if token.isdigit()]
+        numbers = [
+            token
+            for token in line.replace("(", " ").replace(")", " ").split()
+            if token.isdigit()
+        ]
         if not numbers:
             continue
         if name in line:
@@ -290,7 +316,9 @@ def remove_marked_call(call_id: str, questions: Path, saved: list) -> bool:
             continue
         raw = entry.get("questions") or ""
         try:
-            owned = bool(raw) and Path(str(raw)).resolve().is_relative_to(root.resolve())
+            owned = bool(raw) and Path(str(raw)).resolve().is_relative_to(
+                root.resolve()
+            )
         except (OSError, ValueError):
             owned = False
         if owned:
@@ -315,7 +343,10 @@ def remove_marked_call(call_id: str, questions: Path, saved: list) -> bool:
     if not _scrub_improvements(call_id):
         return False
     try:
-        still = any(isinstance(entry, dict) and entry.get("id") == call_id for entry in store.read_index())
+        still = any(
+            isinstance(entry, dict) and entry.get("id") == call_id
+            for entry in store.read_index()
+        )
     except OSError:
         return False
     return dropped and not still and not folder.exists()
@@ -339,7 +370,9 @@ def unwrap_tool(result) -> object:
 class PageClient:
     """Page routes. The cookie is derived at call time and never printed."""
 
-    def request(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+    def request(
+        self, method: str, path: str, body: dict | None = None
+    ) -> tuple[int, dict]:
         port = os.environ.get("CALL_COACH_PORT", "4800")
         url = f"http://127.0.0.1:{port}{path}"
         token = security.token("owner")
@@ -380,13 +413,24 @@ class ToolClient:
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()
         self.ready = False
-        self.ctx = None
-        self.session_cm = None
-        self.session = None
+        self.ctx: (
+            AbstractAsyncContextManager[
+                tuple[
+                    MemoryObjectReceiveStream[SessionMessage | Exception],
+                    MemoryObjectSendStream[SessionMessage],
+                    Callable[[], str | None],
+                ]
+            ]
+            | None
+        ) = None
+        self.session_cm: ClientSession | None = None
+        self.session: ClientSession | None = None
 
     def call(self, name: str, arguments: dict) -> object:
         wait = {"stop_call": 170, "start_call": 100}.get(name, 40)
-        future = asyncio.run_coroutine_threadsafe(self._call(name, arguments), self.loop)
+        future = asyncio.run_coroutine_threadsafe(
+            self._call(name, arguments), self.loop
+        )
         try:
             return future.result(wait)
         except (Unreachable, ToolFailed):
@@ -399,14 +443,18 @@ class ToolClient:
     async def _call(self, name: str, arguments: dict) -> object:
         if not self.ready:
             await self._open()
-        result = await self.session.call_tool(name, arguments)
+        result = await cast(ClientSession, self.session).call_tool(name, arguments)
         return unwrap_tool(result)
 
     async def _open(self) -> None:
         headers = {"Authorization": f"Bearer {security.token('owner')}"}
-        self.ctx = streamablehttp_client(cli.URL, headers=headers, timeout=30, sse_read_timeout=210)
+        self.ctx = streamablehttp_client(
+            cli.URL, headers=headers, timeout=30, sse_read_timeout=210
+        )
         read, write, _ = await self.ctx.__aenter__()
-        self.session_cm = ClientSession(read, write, read_timeout_seconds=timedelta(seconds=180))
+        self.session_cm = ClientSession(
+            read, write, read_timeout_seconds=timedelta(seconds=180)
+        )
         self.session = await self.session_cm.__aenter__()
         await self.session.initialize()
         self.ready = True
@@ -415,7 +463,10 @@ class ToolClient:
         async def _close() -> None:
             if not self.ready:
                 return
-            await self.session_cm.__aexit__(None, None, None)
+            await cast(ClientSession, self.session_cm).__aexit__(None, None, None)
+            assert (
+                self.ctx is not None
+            )  # ready is set only after entering both contexts
             await self.ctx.__aexit__(None, None, None)
 
         try:
@@ -452,7 +503,13 @@ class Say:
         if name in self._ids:
             return self._ids[name]
         try:
-            proc = subprocess.run(["say", "-a", "?"], capture_output=True, text=True, timeout=20)
+            proc = subprocess.run(
+                ["say", "-a", "?"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
         except (OSError, subprocess.TimeoutExpired):
             return None
         found = _say_device((proc.stdout or "") + "\n" + (proc.stderr or ""), name)
@@ -464,10 +521,14 @@ class Say:
         device = self._device(device_name)
         if not device:
             raise SoundFailed()
-        subprocess.run(["say", "-a", device, "-v", voice, text], check=True, timeout=120)
+        subprocess.run(
+            ["say", "-a", device, "-v", voice, text], check=True, timeout=120
+        )
 
     def write(self, text: str, path: Path, voice: str) -> None:
-        subprocess.run(["say", "-o", str(path), "-v", voice, text], check=True, timeout=120)
+        subprocess.run(
+            ["say", "-o", str(path), "-v", voice, text], check=True, timeout=120
+        )
 
 
 class Speaker:
@@ -489,7 +550,11 @@ class Speaker:
             shutil.copy(self.plist, self.app / "Contents" / "Info.plist")
             result = subprocess.run(
                 ["swiftc", "-O", "-o", str(self.exe), str(self.source)],
-                capture_output=True, text=True, timeout=180)
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
         except (OSError, subprocess.TimeoutExpired):
             return "The test speaker could not be built."
         if result.returncode != 0 or not self.exe.is_file():
@@ -500,7 +565,13 @@ class Speaker:
         if not self.exe.is_file():
             return None
         try:
-            return subprocess.run([str(self.exe), *mode_args], capture_output=True, text=True, timeout=15)
+            return subprocess.run(
+                [str(self.exe), *mode_args],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
         except (OSError, subprocess.TimeoutExpired):
             return None
 
@@ -526,7 +597,11 @@ class Speaker:
         if device:
             command.append(device)
         self.proc = subprocess.Popen(
-            command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
     def play(self, folder: Path, audio: Path) -> None:
         marker = folder / f"{time.time_ns()}.play"
@@ -555,10 +630,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--you-voice", default="Samantha")
     parser.add_argument("--them-voice", default="Alex")
     opts = parser.parse_args(argv)
-    if opts.volume is not None and (not math.isfinite(opts.volume) or not 0 <= opts.volume <= 1):
+    if opts.volume is not None and (
+        not math.isfinite(opts.volume) or not 0 <= opts.volume <= 1
+    ):
         parser.error("volume must be from 0 to 1")
-    for label, value in (("speakers", opts.speakers), ("mic", opts.mic),
-                         ("you-voice", opts.you_voice), ("them-voice", opts.them_voice)):
+    for label, value in (
+        ("speakers", opts.speakers),
+        ("mic", opts.mic),
+        ("you-voice", opts.you_voice),
+        ("them-voice", opts.them_voice),
+    ):
         if value is None:
             continue
         if not str(value).strip() or any(ch in str(value) for ch in "\n\r"):
@@ -674,15 +755,27 @@ class LiveRun:
         while self.clock() < deadline:
             status, devices = self.page("GET", "/api/devices")
             apps = devices.get("apps") if isinstance(devices, dict) else None
-            if status == 200 and any(isinstance(item, dict) and item.get("id") == BUNDLE for item in apps or []):
+            if status == 200 and any(
+                isinstance(item, dict) and item.get("id") == BUNDLE
+                for item in apps or []
+            ):
                 return True
             self.sleep(POLL)
         return False
 
     def fail_step(self, number: int, expected: str, reason: str) -> None:
         snap, speakers = self.last if self.last else ({}, [])
-        self.emit(step_line(number, expected, heard_label(speakers, len(self.baseline)),
-                            tick_list(snap), hint_of(snap), ask_of(snap), False))
+        self.emit(
+            step_line(
+                number,
+                expected,
+                heard_label(speakers, len(self.baseline)),
+                tick_list(snap),
+                hint_of(snap),
+                ask_of(snap),
+                False,
+            )
+        )
         self.reason = f"step {number} {reason}"
 
     def adopt_failed_start(self) -> None:
@@ -690,7 +783,11 @@ class LiveRun:
             snap, _ = self.read_raw()
         except (ToolFailed, Unreachable):
             return
-        if snap.get("state") == "failed" and snap.get("call_id") and self.same_questions(snap.get("file")):
+        if (
+            snap.get("state") == "failed"
+            and snap.get("call_id")
+            and self.same_questions(snap.get("file"))
+        ):
             self.own_id = str(snap["call_id"])
             self.removed = False
 
@@ -699,12 +796,19 @@ class LiveRun:
         if not self.own_id or self.questions is None:
             return
         snap, _ = self.read_raw()
-        if snap.get("call_id") != self.own_id or not self.same_questions(snap.get("file")):
+        if snap.get("call_id") != self.own_id or not self.same_questions(
+            snap.get("file")
+        ):
             self.foreign = True
             self.reason = self.reason or f"step {self.step} a different call appeared"
             return
         saved: list = []
-        if snap.get("running") is True or snap.get("state") in {"listening", "starting", "stopping", "save_failed"}:
+        if snap.get("running") is True or snap.get("state") in {
+            "listening",
+            "starting",
+            "stopping",
+            "save_failed",
+        }:
             result = self.tool("stop_call", {})
             if not isinstance(result, dict) or result.get("call_id") != self.own_id:
                 self.foreign = True
@@ -717,8 +821,11 @@ class LiveRun:
     def restore(self) -> bool:
         if not self.original:
             return False
-        status, body = self.page("POST", "/api/device", {
-            "mic": self.original["mic"], "app": self.original["app"]})
+        status, body = self.page(
+            "POST",
+            "/api/device",
+            {"mic": self.original["mic"], "app": self.original["app"]},
+        )
         if status != 200 or (isinstance(body, dict) and body.get("ok") is False):
             return False
         saved = self.original.get("volume")
@@ -729,7 +836,10 @@ class LiveRun:
         status, devices = self.page("GET", "/api/devices")
         if status != 200 or not isinstance(devices, dict):
             return False
-        return devices.get("mic") == self.original["mic"] and devices.get("app") == self.original["app"]
+        return (
+            devices.get("mic") == self.original["mic"]
+            and devices.get("app") == self.original["app"]
+        )
 
     def drive(self) -> None:
         self.t0 = self.clock()
@@ -757,7 +867,10 @@ class LiveRun:
             return
         mic = pick_mic(devices.get("mics") or [], self.opts.mic)
         if not mic or not mic.get("id"):
-            self.refuse(missing_device_line(self.opts.mic) or "The chosen microphone is not connected.")
+            self.refuse(
+                missing_device_line(self.opts.mic)
+                or "The chosen microphone is not connected."
+            )
             return
         used = self.speaker.mic_in_use(self.opts.mic)
         if used == "yes":
@@ -771,10 +884,16 @@ class LiveRun:
             self.refuse("The test speaker is already running.")
             return
         if not self.say.available(self.opts.speakers):
-            self.refuse(missing_device_line(self.opts.speakers) or "The chosen speakers were not found.")
+            self.refuse(
+                missing_device_line(self.opts.speakers)
+                or "The chosen speakers were not found."
+            )
             return
         if self.opts.answer_device and not self.say.available(self.opts.answer_device):
-            self.refuse(missing_device_line(self.opts.answer_device) or "The chosen speakers were not found.")
+            self.refuse(
+                missing_device_line(self.opts.answer_device)
+                or "The chosen speakers were not found."
+            )
             return
         volume = None
         if self.opts.adjust_volume:
@@ -782,7 +901,11 @@ class LiveRun:
             if volume is None:
                 self.refuse("The chosen speakers were not found.")
                 return
-        self.original = {"mic": devices.get("mic"), "app": devices.get("app"), "volume": volume}
+        self.original = {
+            "mic": devices.get("mic"),
+            "app": devices.get("app"),
+            "volume": volume,
+        }
         self.scratch = Path(tempfile.mkdtemp(prefix="call-coach-live-"))
         self.questions = self.scratch / "questions.md"
         self.questions.write_text(QUESTIONS, encoding="utf-8")
@@ -799,7 +922,9 @@ class LiveRun:
         self.preflight = True
         self.mutated = True
         self.restored = False
-        status, body = self.page("POST", "/api/device", {"mic": mic["id"], "app": BUNDLE})
+        status, body = self.page(
+            "POST", "/api/device", {"mic": mic["id"], "app": BUNDLE}
+        )
         if status != 200 or (isinstance(body, dict) and body.get("ok") is False):
             self.reason = "the microphone or app choice could not be set"
             return
@@ -809,7 +934,9 @@ class LiveRun:
                 self.reason = "the speaker volume could not be set"
                 return
         for index, text in enumerate(ANSWERS, start=1):
-            self.say.write(text, self.scratch / f"answer-{index}.aiff", self.opts.them_voice)
+            self.say.write(
+                text, self.scratch / f"answer-{index}.aiff", self.opts.them_voice
+            )
         try:
             self.tool("load_questions_file", {"path": str(self.questions)})
         except ToolFailed:
@@ -833,19 +960,31 @@ class LiveRun:
                 self.reason = "the run exceeded five minutes"
                 return
             if expected == "You":
-                before = self.poll(lambda snap, _speakers, q=question: ask_of(snap) == str(q))
+                before = self.poll(
+                    lambda snap, _speakers, q=question: ask_of(snap) == str(q)
+                )
                 if before is None:
-                    why = "the run exceeded five minutes" if self.clock() - self.t0 >= RUN_LIMIT else f"ask-next was not {question}"
+                    why = (
+                        "the run exceeded five minutes"
+                        if self.clock() - self.t0 >= RUN_LIMIT
+                        else f"ask-next was not {question}"
+                    )
                     if self.clock() - self.t0 >= RUN_LIMIT:
                         self.reason = "the run exceeded five minutes"
-                        self.fail_step(number, expected, "the run exceeded five minutes")
+                        self.fail_step(
+                            number, expected, "the run exceeded five minutes"
+                        )
                     else:
                         self.fail_step(number, expected, why)
                     return
                 shown_ask = ask_of(before[0])
                 shown_hint = hint_of(before[0])
                 try:
-                    self.say.speak(QUESTION_LINES[question - 1], self.opts.speakers, self.opts.you_voice)
+                    self.say.speak(
+                        QUESTION_LINES[question - 1],
+                        self.opts.speakers,
+                        self.opts.you_voice,
+                    )
                 except AssertionError:
                     raise
                 except Exception:
@@ -854,16 +993,26 @@ class LiveRun:
                 before_count = len(self.baseline)
 
                 def question_ready(snap, speakers, count=before_count, q=question):
-                    return (heard_once(speakers, count, "You") and bool(question_row(snap, q) and
-                            question_row(snap, q).get("asked")) and
-                            (ask_of(snap) == "none" if q >= 3 else ask_of(snap) == str(q + 1)))
+                    return (
+                        heard_once(speakers, count, "You")
+                        and bool(
+                            question_row(snap, q) and question_row(snap, q).get("asked")
+                        )
+                        and (
+                            ask_of(snap) == "none"
+                            if q >= 3
+                            else ask_of(snap) == str(q + 1)
+                        )
+                    )
 
                 after = self.poll(question_ready)
             else:
                 shown_ask = None
                 shown_hint = None
                 try:
-                    self.speaker.play(self.scratch, self.scratch / f"answer-{question}.aiff")
+                    self.speaker.play(
+                        self.scratch, self.scratch / f"answer-{question}.aiff"
+                    )
                 except AssertionError:
                     raise
                 except Exception:
@@ -872,7 +1021,9 @@ class LiveRun:
                 before_count = len(self.baseline)
 
                 def answer_ready(snap, speakers, count=before_count, q=question):
-                    return heard_once(speakers, count, "Them") and set(tick_list(snap)) == set(range(1, q + 1))
+                    return heard_once(speakers, count, "Them") and set(
+                        tick_list(snap)
+                    ) == set(range(1, q + 1))
 
                 after = self.poll(answer_ready)
             if after is None:
@@ -889,10 +1040,18 @@ class LiveRun:
             if expected == "You":
                 row = question_row(snap, question)
                 ok = ok and bool(row and row.get("asked"))
-                ok = ok and (ask_of(snap) == "none" if question >= 3 else ask_of(snap) == str(question + 1))
+                ok = ok and (
+                    ask_of(snap) == "none"
+                    if question >= 3
+                    else ask_of(snap) == str(question + 1)
+                )
             else:
                 ok = ok and set(tick_list(snap)) == set(range(1, question + 1))
-            self.emit(step_line(number, expected, heard, tick_list(snap), shown_hint, shown_ask, ok))
+            self.emit(
+                step_line(
+                    number, expected, heard, tick_list(snap), shown_hint, shown_ask, ok
+                )
+            )
             self.baseline = list(speakers)
             if not ok:
                 self.reason = f"step {number} did not match"
@@ -974,8 +1133,15 @@ def silence_library_logs() -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
-def main(argv: list[str] | None = None, service=None, speaker=None, say=None,
-         clock=None, sleep=None, out=None) -> int:
+def main(
+    argv: list[str] | None = None,
+    service=None,
+    speaker=None,
+    say=None,
+    clock=None,
+    sleep=None,
+    out=None,
+) -> int:
     silence_library_logs()
     opts = parse_args(sys.argv[2:] if argv is None else argv)
     own_service = service is None
@@ -986,7 +1152,15 @@ def main(argv: list[str] | None = None, service=None, speaker=None, say=None,
     if say is None:
         say = Say()
     try:
-        return LiveRun(opts, service, speaker, say, clock or time.monotonic, sleep or time.sleep, out).execute()
+        return LiveRun(
+            opts,
+            service,
+            speaker,
+            say,
+            clock or time.monotonic,
+            sleep or time.sleep,
+            out,
+        ).execute()
     finally:
         if own_service:
             service.close()

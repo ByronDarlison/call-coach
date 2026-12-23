@@ -30,6 +30,7 @@ command -v whisper-server >/dev/null || brew install whisper-cpp
 command -v uv >/dev/null || brew install uv
 
 mkdir -p bin
+# shellcheck disable=SC2174 # Apply mode 700 to each requested directory; keep existing parent permissions.
 mkdir -p -m 700 "$SUPPORT" "$SUPPORT/models"
 swiftc -O -o bin/cc-capture capture/main.swift
 bin/cc-capture --list-mics >/dev/null || { echo "The audio helper built but does not run."; exit 1; }
@@ -56,6 +57,7 @@ fi
 
 # Save the Jev key once, so it does not need setting in every new terminal. An existing config (for
 # example one pointing at a key broker) is kept unless you pass --set-key.
+# shellcheck disable=SC2174 # Apply mode 700 to the config directory; keep existing parent permissions.
 mkdir -p -m 700 "$CONFIG_DIR"
 if { [ ! -f "$CONFIG_DIR/config.json" ] || [ "${1:-}" = "--set-key" ]; } && [ -t 0 ]; then
   echo

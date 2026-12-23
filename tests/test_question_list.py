@@ -27,9 +27,13 @@ class QuestionListTests(unittest.TestCase):
         parsed = parse_questions(FILE)
         s.questions = parsed.questions
         first = parsed.questions[0]
-        self.assertEqual(first.text, "What would make next quarter a win?; and who owns it?")
+        self.assertEqual(
+            first.text, "What would make next quarter a win?; and who owns it?"
+        )
         row = s.snapshot(with_transcript=False, with_review=False)["questions"][0]
-        self.assertEqual(row["parts"], ["What would make next quarter a win?", "and who owns it?"])
+        self.assertEqual(
+            row["parts"], ["What would make next quarter a win?", "and who owns it?"]
+        )
         self.assertEqual(row["notes"], ["If vague: ask for one number."])
         self.assertNotIn("intro", row)
         self.assertNotIn("Open with care.", row["text"])
@@ -40,10 +44,19 @@ class QuestionListTests(unittest.TestCase):
         self.assertNotIn("If vague", str(sent))
 
     def test_the_page_keeps_notes_open_by_question_number_and_lists_sub_items(self):
-        page = Path(__file__).resolve().parents[1].joinpath("callcoach/static/index.html").read_text()
+        page = (
+            Path(__file__)
+            .resolve()
+            .parents[1]
+            .joinpath("callcoach/static/index.html")
+            .read_text()
+        )
         self.assertIn("const notesOpen = new Map()", page)
         self.assertIn("notesOpen.get(item.number)", page)
         self.assertIn("notesOpen.set(item.number, notes.open)", page)
         self.assertIn('el("summary", "", "Your notes")', page)
         self.assertIn('el("ul", "parts")', page)
-        self.assertIn("The question list shows those notes collapsed.", Path(__file__).resolve().parents[1].joinpath("README.md").read_text())
+        self.assertIn(
+            "The question list shows those notes collapsed.",
+            Path(__file__).resolve().parents[1].joinpath("README.md").read_text(),
+        )
