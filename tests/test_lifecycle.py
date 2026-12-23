@@ -39,6 +39,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             MAX_RETRY_SECONDS=0.15,
             ALERT_SECONDS=0.45,
             SETTLE_SECONDS=0.45,
+            DISPLAY_ASSERTION_RETRY_SECONDS=0.2,
             create=True,
         )
         self.timing.start()
@@ -56,13 +57,15 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.invocations = folder / "invocations.jsonl"
         self.alerts = folder / "alerts.log"
         self.counter = folder / "count"
-        for path in (self.invocations, self.alerts, self.counter):
+        self.display_log = folder / "display.jsonl"
+        for path in (self.invocations, self.alerts, self.counter, self.display_log):
             path.unlink(missing_ok=True)
         os.environ.update(
             FAKE_CAPTURE_LOG=str(self.invocations),
             FAKE_ALERT_LOG=str(self.alerts),
             FAKE_CAPTURE_COUNT=str(self.counter),
             FAKE_CAPTURE_DIE_AT="1.2",
+            FAKE_CAFFEINATE_LOG=str(self.display_log),
         )
         self.questions = folder / "questions.md"
         self.questions.write_text(QUESTIONS)
@@ -136,6 +139,102 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     def alert_events(self):
         return self.alerts.read_text().splitlines() if self.alerts.exists() else []
+
+    def display_events(self):
+        if not self.display_log.exists():
+            return []
+        return [json.loads(line) for line in self.display_log.read_text().splitlines()]
+
+    async def test_display_assertion_survives_capture_restart_and_ends_at_stop(self):
+        self.plan("die", "ok")
+        await app.start_session()
+        await self.until(lambda: bool(self.display_events()))
+        started = self.display_events()[0]
+        self.assertEqual(started["event"], "start")
+        self.assertEqual(started["args"], ["-d", "-w", str(os.getpid())])
+        self.assertLess(started["time"], self.recordings()[0]["at"])
+        await self.until(
+            lambda: (
+                len(self.recordings()) == 2
+                and app.session.health["capture"]["state"] == "ok"
+            )
+        )
+        self.assertEqual(self.display_events(), [started])
+        os.kill(started["pid"], 0)  # the original assertion is still alive
+        assert app.pipeline is not None
+        pipeline = app.pipeline
+        close_capture = pipeline._close_capture
+        during_close = []
+
+        async def close_with_assertion(run):
+            during_close.append(self.display_events())
+            await close_capture(run)
+            during_close.append(self.display_events())
+
+        with patch.object(pipeline, "_close_capture", side_effect=close_with_assertion):
+            await app.stop_session()
+        self.assertEqual(during_close, [[started], [started]])
+        self.assertEqual(app.session.state, "saved")
+        self.assertEqual(
+            [(e["event"], e["pid"]) for e in self.display_events()],
+            [("start", started["pid"]), ("exit", started["pid"])],
+        )
+        with self.assertRaises(ProcessLookupError):
+            os.kill(started["pid"], 0)
+
+    async def test_display_assertion_is_released_on_failed_start(self):
+        os.environ["FAKE_CAPTURE_MODE"] = "deny"
+        with self.assertRaisesRegex(RuntimeError, "Screen & System Audio Recording"):
+            await app.start_session()
+        events = self.display_events()
+        self.assertEqual([e["event"] for e in events], ["start", "exit"])
+        self.assertEqual(events[0]["pid"], events[1]["pid"])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(events[0]["pid"], 0)
+
+    async def test_missing_display_assertion_command_does_not_break_call(self):
+        with (
+            patch.dict(
+                os.environ,
+                CALL_COACH_CAFFEINATE_BIN=str(self.display_log.with_suffix(".missing")),
+            ),
+            self.assertLogs("callcoach.audio", level="WARNING") as logs,
+        ):
+            await app.start_session()
+            self.assertEqual(app.session.state, "listening")
+            await app.stop_session()
+        self.assertEqual(app.session.state, "saved")
+        self.assertTrue(any("display-sleep assertion" in line for line in logs.output))
+
+    async def test_display_assertion_restarts_with_delay_if_it_exits(self):
+        os.environ["FAKE_CAFFEINATE_EXIT_ONCE"] = "1"
+        await app.start_session()
+        await self.until(lambda: len(self.display_events()) >= 3)
+        first, exited, second = self.display_events()
+        self.assertEqual(
+            [e["event"] for e in (first, exited, second)], ["start", "exit", "start"]
+        )
+        self.assertGreaterEqual(
+            second["time"] - exited["time"], audio.DISPLAY_ASSERTION_RETRY_SECONDS
+        )
+        self.assertNotEqual(first["pid"], second["pid"])
+        self.assertEqual(len(self.recordings()), 1)
+        await app.stop_session()
+        self.assertEqual(
+            [(e["event"], e["pid"]) for e in self.display_events()[2:]],
+            [("start", second["pid"]), ("exit", second["pid"])],
+        )
+
+    def test_no_display_error_explains_screen_is_off(self):
+        self.assertEqual(
+            audio.permission_help("cc-capture: could not start: no display found"),
+            "The Mac's screen is off or disconnected. Call audio can only be recorded "
+            "while a screen is on. Turn it on and press Start again.",
+        )
+        self.assertIn(
+            "Screen & System Audio Recording",
+            audio.permission_help("cc-capture: could not start: permission denied"),
+        )
 
     async def until(self, predicate, timeout=6):
         deadline = time.monotonic() + timeout

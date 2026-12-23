@@ -55,6 +55,7 @@ RETRY_SECONDS = 0.5
 MAX_RETRY_SECONDS = 5.0
 ALERT_SECONDS = 10.0
 HELPER_STOP_SECONDS = 1.0
+DISPLAY_ASSERTION_RETRY_SECONDS = 1.0
 WHISPER_READY_SECONDS = 60.0
 SPEAKERS = {"S": "Them", "M": "You"}
 LOG = logging.getLogger(__name__)
@@ -334,6 +335,8 @@ class Pipeline:
         self.run: CaptureRun | None = None
         self.capture_watch: asyncio.Task | None = None
         self.stop_requested = asyncio.Event()
+        self.display_close = asyncio.Event()
+        self.display_task: asyncio.Task | None = None
         self.gap_start: float | None = None
         self.pending_gap: Segment | None = None
         self.next_gap_id = 0
@@ -368,6 +371,13 @@ class Pipeline:
     async def start(self) -> None:
         """Start whisper-server and the capture helper, and return only once both are working."""
         try:
+            caffeinate = os.environ.get("CALL_COACH_CAFFEINATE_BIN")
+            if sys.platform == "darwin" or caffeinate:
+                ready = asyncio.Event()
+                self.display_task = asyncio.create_task(
+                    self._hold_display_awake(caffeinate or "/usr/bin/caffeinate", ready)
+                )
+                await ready.wait()
             await self._start_whisper()
             if self.stopping:
                 return
@@ -387,6 +397,66 @@ class Pipeline:
         self.workers = [
             asyncio.create_task(self._worker(buf)) for buf in self.buffers.values()
         ]
+
+    async def _hold_display_awake(self, executable: str, ready: asyncio.Event) -> None:
+        """Hold one display assertion independently of capture, until capture has stopped."""
+        # -d prevents idle display sleep without waking the screen. -w also releases the
+        # assertion if the service exits without being able to run its Stop cleanup.
+        command = [executable, "-d", "-w", str(os.getpid())]
+        closed = asyncio.create_task(self.display_close.wait())
+        try:
+            while not self.display_close.is_set():
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        *command,
+                        stdin=asyncio.subprocess.DEVNULL,
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    ready.set()
+                    exited = asyncio.create_task(proc.wait())
+                    try:
+                        await asyncio.wait(
+                            (closed, exited), return_when=asyncio.FIRST_COMPLETED
+                        )
+                        if not self.display_close.is_set():
+                            LOG.warning(
+                                "Display-sleep assertion exited with status %s; retrying",
+                                proc.returncode,
+                            )
+                    finally:
+                        if proc.returncode is None:
+                            try:
+                                proc.terminate()
+                            except ProcessLookupError:
+                                pass
+                        try:
+                            await asyncio.wait_for(
+                                asyncio.shield(exited), HELPER_STOP_SECONDS
+                            )
+                        except asyncio.TimeoutError:
+                            try:
+                                proc.kill()
+                            except ProcessLookupError:
+                                pass
+                            await exited
+                except OSError as exc:
+                    LOG.warning("Could not hold display-sleep assertion: %s", exc)
+                except Exception:
+                    LOG.exception("Could not hold display-sleep assertion")
+                finally:
+                    ready.set()
+                await asyncio.wait((closed,), timeout=DISPLAY_ASSERTION_RETRY_SECONDS)
+        finally:
+            ready.set()
+            closed.cancel()
+            await asyncio.gather(closed, return_exceptions=True)
+
+    async def _release_display_assertion(self) -> None:
+        self.display_close.set()
+        if self.display_task:
+            await asyncio.shield(self.display_task)
+            self.display_task = None
 
     def whisper_command(self, whisper_bin: str) -> list[str]:
         """whisper-server arguments. --prompt is the installed server's initial prompt, used as a
@@ -1164,6 +1234,7 @@ class Pipeline:
                     await self._record_loss(run)
                 else:
                     await self._close_capture(run)
+            await self._release_display_assertion()
             if drain:
                 for attempt in range(3):
                     try:
@@ -1228,9 +1299,12 @@ class Pipeline:
             )
             problems += self.problems
             problems += [b.problem for b in self.buffers.values() if b.problem]
-            await self._close_alert()
-            if self.run:
-                await self._close_capture(self.run)
+            try:
+                await self._close_alert()
+                if self.run:
+                    await self._close_capture(self.run)
+            finally:
+                await self._release_display_assertion()
             for proc in (self.whisper,):
                 if proc and proc.returncode is None:
                     try:
@@ -1254,6 +1328,11 @@ class Pipeline:
 def permission_help(line: str) -> str:
     """Turn the helper's start failure into what the owner should do."""
     reason = line.split("could not start:")[-1].strip()
+    if "no display found" in reason:
+        return (
+            "The Mac's screen is off or disconnected. Call audio can only be recorded "
+            "while a screen is on. Turn it on and press Start again."
+        )
     if "microphone is not connected" in reason:
         return "The chosen microphone is not connected. Connect it, or choose another microphone before pressing Start."
     if "is not running" in reason:

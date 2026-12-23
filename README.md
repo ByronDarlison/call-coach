@@ -58,6 +58,8 @@ In Chrome you can install the page as an app (the install icon in the address ba
 
 If recording stops during the call, Call Coach restarts it automatically with the same microphone and call app. It keeps the transcript, question ticks and scores in that call. If the microphone disconnects, the call audio keeps recording. Call Coach uses the selected microphone again when it returns. The system default choice follows the current default when capture restarts. If the selected call app quits, reopen it. Call Coach keeps trying until you press Stop or recording resumes. If one stream stays silent, the other keeps recording and the status bar identifies the missing stream.
 
+Call Coach keeps the screen on during a call and resumes recording when a screen you turned off comes back.
+
 After an interruption has lasted ten seconds, a small, silent window appears when neither selected stream is delivering audio. It appears in front of other apps, including full-screen apps. **Hide** dismisses that interruption's alert. The alert closes after at least one selected stream has delivered steady frames for three seconds, or when you stop the call. Brief failed restarts keep the same interruption and retry delay. The page reports the time audio was missing, excluding the three-second recovery check. The saved transcript and results group repeated gaps between recorded speech and show their approximate total missed time. Gap markers are excluded from speech scoring and talk counts. You can check the alert from Terminal without starting a call:
 
     bin/CCRecordingAlert.app/Contents/MacOS/CCRecordingAlert 10:44
