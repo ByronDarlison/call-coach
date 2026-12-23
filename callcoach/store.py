@@ -19,7 +19,12 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-SUPPORT = Path(os.environ.get("CALL_COACH_HOME", Path.home() / "Library" / "Application Support" / "call-coach"))
+SUPPORT = Path(
+    os.environ.get(
+        "CALL_COACH_HOME",
+        Path.home() / "Library" / "Application Support" / "call-coach",
+    )
+)
 CALLS = SUPPORT / "calls"
 CALLS_INDEX = Path(os.environ.get("CALL_COACH_CALLS_INDEX", SUPPORT / "calls.json"))
 INDEX_LIMIT = 200
@@ -63,7 +68,9 @@ def write_new(path: Path, text: str) -> Path:
     for n in range(1, 100):
         target = path if n == 1 else path.with_name(f"{stem}-{n}{suffix}")
         try:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            fd = os.open(
+                target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+            )
         except FileExistsError:
             continue
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -96,7 +103,9 @@ def read_index() -> list[dict]:
             raise ValueError("not a list")
         return [c for c in calls if isinstance(c, dict)]
     except (OSError, ValueError):
-        damaged = CALLS_INDEX.with_name(f"calls.damaged-{datetime.now():%Y%m%d-%H%M%S}.json")
+        damaged = CALLS_INDEX.with_name(
+            f"calls.damaged-{datetime.now():%Y%m%d-%H%M%S}.json"
+        )
         try:
             os.replace(CALLS_INDEX, damaged)
         except OSError:
@@ -113,13 +122,21 @@ def add_to_index(entry: dict) -> None:
 def _call_folders() -> list[Path]:
     if not CALLS.exists():
         return []
-    return [f for f in sorted(CALLS.iterdir()) if re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{6}", f.name)]
+    return [
+        f
+        for f in sorted(CALLS.iterdir())
+        if re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{6}", f.name)
+    ]
 
 
 def interrupted_calls() -> list[Path]:
     """Calls whose state was checkpointed but never finished saving, for example after a crash.
     results.json is written last when a call is saved, so its absence means unfinished."""
-    return [f for f in _call_folders() if (f / "state.json").exists() and not (f / "results.json").exists()]
+    return [
+        f
+        for f in _call_folders()
+        if (f / "state.json").exists() and not (f / "results.json").exists()
+    ]
 
 
 def finished_calls() -> list[Path]:

@@ -28,6 +28,7 @@ class Clock:
 class FakeSay:
     def __init__(self, events: list) -> None:
         self.events = events
+        self.service: FakeService
         self.available_calls = 0
         self.missing: set[str] = set()
         self.spoken_devices: list[str] = []
@@ -49,6 +50,7 @@ class FakeSay:
 class FakeSpeaker:
     def __init__(self, events: list) -> None:
         self.events = events
+        self.service: FakeService
         self.level = 0.25
         self.changed: list[float] = []
         self.plays: list[Path] = []
@@ -94,10 +96,10 @@ class FakeService:
         self.say = say
         speaker.service = self
         say.service = self
-        self.call_id = None
+        self.call_id: str | None = None
         self.state = "idle"
-        self.next = None
-        self.loaded = None
+        self.next: int | None = None
+        self.loaded: str | None = None
         self.asked: set[int] = set()
         self.ticked: set[int] = set()
         self.heard: list[str] = []
@@ -126,16 +128,35 @@ class FakeService:
 
     def snapshot(self, foreign: bool = False) -> dict:
         if foreign:
-            return {"call_id": OTHER, "running": True, "state": "listening",
-                    "file": "other-questions.md", "questions": [], "next": {"key": "1", "by": "order"}}
+            return {
+                "call_id": OTHER,
+                "running": True,
+                "state": "listening",
+                "file": "other-questions.md",
+                "questions": [],
+                "next": {"key": "1", "by": "order"},
+            }
         questions = []
         for number in (1, 2, 3):
             answered = number in self.ticked
-            questions.append({"number": number, "key": str(number), "asked": number in self.asked,
-                              "answered": answered, "status": "answered" if answered else "open"})
+            questions.append(
+                {
+                    "number": number,
+                    "key": str(number),
+                    "asked": number in self.asked,
+                    "answered": answered,
+                    "status": "answered" if answered else "open",
+                }
+            )
         nxt = None if self.next is None else {"key": str(self.next), "by": "order"}
-        return {"call_id": self.call_id, "running": self.state == "listening", "state": self.state,
-                "file": self.loaded, "questions": questions, "next": nxt}
+        return {
+            "call_id": self.call_id,
+            "running": self.state == "listening",
+            "state": self.state,
+            "file": self.loaded,
+            "questions": questions,
+            "next": nxt,
+        }
 
     def transcript(self) -> str:
         body = "\n".join(f"**{speaker}** (0:00): line" for speaker in self.heard)
@@ -151,6 +172,7 @@ class FakeService:
         if name == "get_transcript":
             return self.transcript()
         if name == "load_questions_file":
+            assert arguments is not None
             self.loaded = arguments["path"]
             return "Loaded 3 questions from the invented file."
         if name == "start_call":
@@ -159,6 +181,7 @@ class FakeService:
             self.next = 1
             return {"state": "listening", "call_id": OUR}
         if name == "stop_call":
+            assert self.call_id is not None
             self.stops.append(self.call_id)
             self._save()
             self.state = "saved"
@@ -166,10 +189,14 @@ class FakeService:
         raise AssertionError(name)
 
     def _save(self) -> None:
+        assert self.call_id is not None
+        assert self.loaded is not None
         folder = store.call_dir(self.call_id)
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "results.json").write_text(json.dumps({
-            "call_id": self.call_id, "questions_path": self.loaded}), encoding="utf-8")
+        (folder / "results.json").write_text(
+            json.dumps({"call_id": self.call_id, "questions_path": self.loaded}),
+            encoding="utf-8",
+        )
         (folder / "transcript.md").write_text("private transcript\n", encoding="utf-8")
         (folder / "results.md").write_text("private results\n", encoding="utf-8")
         root = Path(self.loaded).parent
@@ -178,20 +205,40 @@ class FakeService:
         transcript.write_text("beside transcript\n", encoding="utf-8")
         results.write_text("beside results\n", encoding="utf-8")
         self.saved = [str(transcript), str(results)]
-        existing = [entry for entry in store.read_index()
-                    if not (isinstance(entry, dict) and entry.get("id") == self.call_id)]
-        existing.append({"id": self.call_id, "title": "Practice checklist", "started": "2026-12-11T15:00:00",
-                         "questions": self.loaded, "folder": str(folder),
-                         "transcript": str(transcript), "results": str(results)})
+        existing = [
+            entry
+            for entry in store.read_index()
+            if not (isinstance(entry, dict) and entry.get("id") == self.call_id)
+        ]
+        existing.append(
+            {
+                "id": self.call_id,
+                "title": "Practice checklist",
+                "started": "2026-12-11T15:00:00",
+                "questions": self.loaded,
+                "folder": str(folder),
+                "transcript": str(transcript),
+                "results": str(results),
+            }
+        )
         store.write_atomic(store.CALLS_INDEX, json.dumps(existing, indent=1))
 
     def page(self, method: str, path: str, body: dict | None = None):
         if path == "/api/dev-line" and method == "POST":
             return self.dev_status, {}
         if path == "/api/devices" and method == "GET":
-            apps = [{"id": livetest.BUNDLE, "name": "CCSpeaker"}] if self.speaker.launched else []
-            return 200, {"ok": True, "mics": self.mic_list,
-                         "mic": self.mic, "apps": apps, "app": self.app}
+            apps = (
+                [{"id": livetest.BUNDLE, "name": "CCSpeaker"}]
+                if self.speaker.launched
+                else []
+            )
+            return 200, {
+                "ok": True,
+                "mics": self.mic_list,
+                "mic": self.mic,
+                "apps": apps,
+                "app": self.app,
+            }
         if path == "/api/device" and method == "POST":
             self.device_posts.append(dict(body or {}))
             if body is not None:
@@ -208,7 +255,9 @@ class FakeService:
 
 class LibraryLogTests(unittest.TestCase):
     def test_live_test_silences_http_logs(self) -> None:
-        saved = {name: logging.getLogger(name).level for name in ("httpx", "httpcore", "mcp")}
+        saved = {
+            name: logging.getLogger(name).level for name in ("httpx", "httpcore", "mcp")
+        }
         try:
             for name in saved:
                 logging.getLogger(name).setLevel(logging.INFO)
@@ -229,16 +278,36 @@ class LiveTestTests(unittest.TestCase):
         self.clock = Clock()
         self.out = io.StringIO()
         self.improvements = store.SUPPORT / "improvements.json"
-        self.saved_improvements = self.improvements.read_text(encoding="utf-8") if self.improvements.is_file() else None
-        self.index_bytes = store.CALLS_INDEX.read_text(encoding="utf-8") if store.CALLS_INDEX.is_file() else None
+        self.saved_improvements = (
+            self.improvements.read_text(encoding="utf-8")
+            if self.improvements.is_file()
+            else None
+        )
+        self.index_bytes = (
+            store.CALLS_INDEX.read_text(encoding="utf-8")
+            if store.CALLS_INDEX.is_file()
+            else None
+        )
         other = store.call_dir(OTHER)
         self.other_existed = other.exists()
         other.mkdir(parents=True, exist_ok=True)
         (other / "keep.txt").write_text("keep\n", encoding="utf-8")
-        calls = [entry for entry in store.read_index() if not (isinstance(entry, dict) and entry.get("id") == OTHER)]
-        calls.append({"id": OTHER, "title": "Other", "started": "2026-01-01T12:00:00",
-                      "questions": "other-questions.md", "folder": str(other),
-                      "transcript": "other-transcript", "results": "other-results"})
+        calls = [
+            entry
+            for entry in store.read_index()
+            if not (isinstance(entry, dict) and entry.get("id") == OTHER)
+        ]
+        calls.append(
+            {
+                "id": OTHER,
+                "title": "Other",
+                "started": "2026-01-01T12:00:00",
+                "questions": "other-questions.md",
+                "folder": str(other),
+                "transcript": "other-transcript",
+                "results": "other-results",
+            }
+        )
         store.write_atomic(store.CALLS_INDEX, json.dumps(calls, indent=1))
         self.before_index = store.read_index()
         self.before_folders = self._folders()
@@ -271,43 +340,88 @@ class LiveTestTests(unittest.TestCase):
         # The audible speaker, microphone and volume path moved behind --audible.
         # These three flags still override that option's defaults.
         return livetest.main(
-            ["--audible", "--speakers", "Mac mini Speakers", "--mic", "MX Brio", "--volume", "0.85"],
-            service=self.service, speaker=self.speaker, say=self.say,
-            clock=self.clock, sleep=self.clock.sleep, out=self.out)
+            [
+                "--audible",
+                "--speakers",
+                "Mac mini Speakers",
+                "--mic",
+                "MX Brio",
+                "--volume",
+                "0.85",
+            ],
+            service=self.service,
+            speaker=self.speaker,
+            say=self.say,
+            clock=self.clock,
+            sleep=self.clock.sleep,
+            out=self.out,
+        )
 
     def _main(self, argv: list[str]) -> int:
         return livetest.main(
-            argv, service=self.service, speaker=self.speaker, say=self.say,
-            clock=self.clock, sleep=self.clock.sleep, out=self.out)
+            argv,
+            service=self.service,
+            speaker=self.speaker,
+            say=self.say,
+            clock=self.clock,
+            sleep=self.clock.sleep,
+            out=self.out,
+        )
 
     def test_pass_restores_settings_and_removes_only_its_call(self) -> None:
         for line in livetest.QUESTION_LINES:
             self.assertGreaterEqual(len(line.split()), 7)
         self.assertEqual(len(livetest.ANSWERS), 3)
-        self.improvements.write_text(json.dumps({
-            "transcription-gap": {"occurrences": {OUR: "one invented note", OTHER: "keep this"}}
-        }), encoding="utf-8")
+        self.improvements.write_text(
+            json.dumps(
+                {
+                    "transcription-gap": {
+                        "occurrences": {OUR: "one invented note", OTHER: "keep this"}
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
         code = self._run()
         text = self.out.getvalue()
         lines = text.splitlines()
-        self.assertEqual(lines, [
-            "PREFLIGHT PASS",
-            "STEP 1/6 speaker=You heard=You ticks=none hint=Next in order ask-next=1 PASS",
-            "STEP 2/6 speaker=Them heard=Them ticks=1 hint=Next in order ask-next=2 PASS",
-            "STEP 3/6 speaker=You heard=You ticks=1 hint=Next in order ask-next=2 PASS",
-            "STEP 4/6 speaker=Them heard=Them ticks=1,2 hint=Next in order ask-next=3 PASS",
-            "STEP 5/6 speaker=You heard=You ticks=1,2 hint=Next in order ask-next=3 PASS",
-            "STEP 6/6 speaker=Them heard=Them ticks=1,2,3 hint=none ask-next=none PASS",
-            "LIVE TEST PASS",
-            "settings restored yes; test call removed yes",
-        ])
+        self.assertEqual(
+            lines,
+            [
+                "PREFLIGHT PASS",
+                "STEP 1/6 speaker=You heard=You ticks=none hint=Next in order ask-next=1 PASS",
+                "STEP 2/6 speaker=Them heard=Them ticks=1 hint=Next in order ask-next=2 PASS",
+                "STEP 3/6 speaker=You heard=You ticks=1 hint=Next in order ask-next=2 PASS",
+                "STEP 4/6 speaker=Them heard=Them ticks=1,2 hint=Next in order ask-next=3 PASS",
+                "STEP 5/6 speaker=You heard=You ticks=1,2 hint=Next in order ask-next=3 PASS",
+                "STEP 6/6 speaker=Them heard=Them ticks=1,2,3 hint=none ask-next=none PASS",
+                "LIVE TEST PASS",
+                "settings restored yes; test call removed yes",
+            ],
+        )
         self.assertEqual(code, 0)
-        self.assertEqual(self.events, ["write", "write", "write", "speak", "play", "speak", "play", "speak", "play"])
+        self.assertEqual(
+            self.events,
+            [
+                "write",
+                "write",
+                "write",
+                "speak",
+                "play",
+                "speak",
+                "play",
+                "speak",
+                "play",
+            ],
+        )
         self.assertEqual(self.service.stops, [OUR])
-        self.assertEqual(self.service.device_posts, [
-            {"mic": MIC_ID, "app": livetest.BUNDLE},
-            {"mic": None, "app": None},
-        ])
+        self.assertEqual(
+            self.service.device_posts,
+            [
+                {"mic": MIC_ID, "app": livetest.BUNDLE},
+                {"mic": None, "app": None},
+            ],
+        )
         self.assertIsNone(self.service.mic)
         self.assertIsNone(self.service.app)
         self.assertEqual(self.speaker.level, 0.25)
@@ -317,7 +431,9 @@ class LiveTestTests(unittest.TestCase):
         self.assertEqual(self.before_index, store.read_index())
         self.assertNotIn(OUR, self._folders())
         self.assertEqual(self.before_folders, self._folders())
-        self.assertEqual((store.call_dir(OTHER) / "keep.txt").read_text(encoding="utf-8"), "keep\n")
+        self.assertEqual(
+            (store.call_dir(OTHER) / "keep.txt").read_text(encoding="utf-8"), "keep\n"
+        )
         findings = json.loads(self.improvements.read_text(encoding="utf-8"))
         occurrences = findings["transcription-gap"]["occurrences"]
         self.assertNotIn(OUR, occurrences)
@@ -326,6 +442,7 @@ class LiveTestTests(unittest.TestCase):
         self.assertNotIn(MIC_ID, text)
         self.assertNotIn(OUR, text)
         self.assertTrue(self.service.loaded)
+        assert self.service.loaded is not None
         self.assertNotIn(str(Path(self.service.loaded).parent), text)
 
     def test_busy_refuses_before_sound_or_settings(self) -> None:
@@ -333,10 +450,13 @@ class LiveTestTests(unittest.TestCase):
         code = self._run()
         text = self.out.getvalue()
         self.assertEqual(code, 2)
-        self.assertEqual(text.splitlines(), [
-            "REFUSED: Call Coach is not idle.",
-            "settings restored yes; test call removed yes",
-        ])
+        self.assertEqual(
+            text.splitlines(),
+            [
+                "REFUSED: Call Coach is not idle.",
+                "settings restored yes; test call removed yes",
+            ],
+        )
         self.assertEqual(self.events, [])
         self.assertEqual(self.say.available_calls, 0)
         self.assertEqual(self.speaker.mic_checks, 0)
@@ -352,15 +472,21 @@ class LiveTestTests(unittest.TestCase):
         code = self._run()
         text = self.out.getvalue()
         self.assertEqual(code, 1)
-        self.assertEqual(text.splitlines()[:3], [
-            "PREFLIGHT PASS",
-            "STEP 1/6 speaker=You heard=You ticks=none hint=Next in order ask-next=1 PASS",
-            "STEP 2/6 speaker=Them heard=Them ticks=1 hint=Next in order ask-next=2 PASS",
-        ])
-        self.assertEqual(text.splitlines()[-2:], [
-            "LIVE TEST FAIL: step 3 a different call appeared",
-            "settings restored yes; test call removed no",
-        ])
+        self.assertEqual(
+            text.splitlines()[:3],
+            [
+                "PREFLIGHT PASS",
+                "STEP 1/6 speaker=You heard=You ticks=none hint=Next in order ask-next=1 PASS",
+                "STEP 2/6 speaker=Them heard=Them ticks=1 hint=Next in order ask-next=2 PASS",
+            ],
+        )
+        self.assertEqual(
+            text.splitlines()[-2:],
+            [
+                "LIVE TEST FAIL: step 3 a different call appeared",
+                "settings restored yes; test call removed no",
+            ],
+        )
         self.assertNotIn("LIVE TEST PASS", text)
         self.assertEqual(self.events, ["write", "write", "write", "speak", "play"])
         self.assertEqual(self.service.stops, [])
@@ -369,7 +495,9 @@ class LiveTestTests(unittest.TestCase):
         self.assertEqual(self.speaker.level, 0.25)
         self.assertEqual(self.speaker.changed, [0.85, 0.25])
         self.assertEqual(self.before_index, store.read_index())
-        self.assertEqual((store.call_dir(OTHER) / "keep.txt").read_text(encoding="utf-8"), "keep\n")
+        self.assertEqual(
+            (store.call_dir(OTHER) / "keep.txt").read_text(encoding="utf-8"), "keep\n"
+        )
         self.assertNotIn(OUR, text)
         self.assertNotIn(MIC_ID, text)
 
@@ -380,10 +508,14 @@ class LiveTestTests(unittest.TestCase):
         ]
         code = self._main([])
         self.assertEqual(code, 0)
-        self.assertEqual(self.say.spoken_devices, ["BlackHole 2ch", "BlackHole 2ch", "BlackHole 2ch"])
+        self.assertEqual(
+            self.say.spoken_devices, ["BlackHole 2ch", "BlackHole 2ch", "BlackHole 2ch"]
+        )
         self.assertEqual(self.speaker.launch_device, "BlackHole 16ch")
         self.assertEqual(self.events.count("play"), 3)
-        self.assertEqual(self.service.device_posts[0], {"mic": "bh-2ch", "app": livetest.BUNDLE})
+        self.assertEqual(
+            self.service.device_posts[0], {"mic": "bh-2ch", "app": livetest.BUNDLE}
+        )
         self.assertEqual(self.speaker.volume_calls, [])
         self.assertEqual(self.speaker.changed, [])
         self.assertIn("LIVE TEST PASS", self.out.getvalue())
@@ -392,9 +524,13 @@ class LiveTestTests(unittest.TestCase):
         code = self._main([])
         text = self.out.getvalue()
         self.assertEqual(code, 2)
-        self.assertEqual(text.splitlines()[0], (
-            "REFUSED: BlackHole 2ch is missing. Install it with brew install --cask blackhole-2ch, "
-            "then restart the Mac's sound service."))
+        self.assertEqual(
+            text.splitlines()[0],
+            (
+                "REFUSED: BlackHole 2ch is missing. Install it with brew install --cask blackhole-2ch, "
+                "then restart the Mac's sound service."
+            ),
+        )
         self.assertNotIn("BlackHole 16ch", text)
         self.assertEqual(self.events, [])
         self.assertFalse(self.speaker.launched)
@@ -407,9 +543,13 @@ class LiveTestTests(unittest.TestCase):
         code = self._main([])
         text = self.out.getvalue()
         self.assertEqual(code, 2)
-        self.assertEqual(text.splitlines()[0], (
-            "REFUSED: BlackHole 16ch is missing. Install it with brew install --cask blackhole-16ch, "
-            "then restart the Mac's sound service."))
+        self.assertEqual(
+            text.splitlines()[0],
+            (
+                "REFUSED: BlackHole 16ch is missing. Install it with brew install --cask blackhole-16ch, "
+                "then restart the Mac's sound service."
+            ),
+        )
         self.assertNotIn("blackhole-2ch", text)
         self.assertEqual(self.events, [])
         self.assertFalse(self.speaker.launched)
@@ -419,9 +559,14 @@ class LiveTestTests(unittest.TestCase):
     def test_audible_keeps_the_old_speaker_mic_and_volume(self) -> None:
         code = self._main(["--audible"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.say.spoken_devices, ["Mac mini Speakers", "Mac mini Speakers", "Mac mini Speakers"])
+        self.assertEqual(
+            self.say.spoken_devices,
+            ["Mac mini Speakers", "Mac mini Speakers", "Mac mini Speakers"],
+        )
         self.assertIsNone(self.speaker.launch_device)
-        self.assertEqual(self.service.device_posts[0], {"mic": MIC_ID, "app": livetest.BUNDLE})
+        self.assertEqual(
+            self.service.device_posts[0], {"mic": MIC_ID, "app": livetest.BUNDLE}
+        )
         self.assertEqual(self.speaker.changed, [0.85, 0.25])
         self.assertIn("LIVE TEST PASS", self.out.getvalue())
 
@@ -430,12 +575,25 @@ class LiveTestTests(unittest.TestCase):
             {"id": MIC_ID, "name": "MX Brio"},
             {"id": "desk-mic", "name": "Desk Mic"},
         ]
-        code = self._main([
-            "--audible", "--speakers", "Desk Speakers", "--mic", "Desk Mic", "--volume", "0.4"])
+        code = self._main(
+            [
+                "--audible",
+                "--speakers",
+                "Desk Speakers",
+                "--mic",
+                "Desk Mic",
+                "--volume",
+                "0.4",
+            ]
+        )
         self.assertEqual(code, 0)
-        self.assertEqual(self.say.spoken_devices, ["Desk Speakers", "Desk Speakers", "Desk Speakers"])
+        self.assertEqual(
+            self.say.spoken_devices, ["Desk Speakers", "Desk Speakers", "Desk Speakers"]
+        )
         self.assertIsNone(self.speaker.launch_device)
-        self.assertEqual(self.service.device_posts[0], {"mic": "desk-mic", "app": livetest.BUNDLE})
+        self.assertEqual(
+            self.service.device_posts[0], {"mic": "desk-mic", "app": livetest.BUNDLE}
+        )
         self.assertEqual(self.speaker.changed, [0.4, 0.25])
 
     def test_routing_flags_without_audible_stay_silent(self) -> None:
@@ -443,9 +601,13 @@ class LiveTestTests(unittest.TestCase):
             {"id": "bh-2ch", "name": "BlackHole 2ch"},
             {"id": MIC_ID, "name": "MX Brio"},
         ]
-        code = self._main(["--speakers", "Mac mini Speakers", "--mic", "MX Brio", "--volume", "0.85"])
+        code = self._main(
+            ["--speakers", "Mac mini Speakers", "--mic", "MX Brio", "--volume", "0.85"]
+        )
         self.assertEqual(code, 0)
-        self.assertEqual(self.say.spoken_devices, ["BlackHole 2ch", "BlackHole 2ch", "BlackHole 2ch"])
+        self.assertEqual(
+            self.say.spoken_devices, ["BlackHole 2ch", "BlackHole 2ch", "BlackHole 2ch"]
+        )
         self.assertEqual(self.speaker.launch_device, "BlackHole 16ch")
         self.assertEqual(self.service.device_posts[0]["mic"], "bh-2ch")
         self.assertEqual(self.speaker.volume_calls, [])

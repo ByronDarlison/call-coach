@@ -6,6 +6,7 @@ import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from .review import answer_review
 
@@ -30,7 +31,9 @@ MAX_REMINDER_CHARS = 160
 
 def plain(text: str) -> str:
     """Reminder text with control characters removed and surrounding space trimmed."""
-    return "".join(ch for ch in text if unicodedata.category(ch) not in {"Cc", "Cf"}).strip()
+    return "".join(
+        ch for ch in text if unicodedata.category(ch) not in {"Cc", "Cf"}
+    ).strip()
 
 
 @dataclass
@@ -46,34 +49,59 @@ class Item:
     manual: bool = False
     asked: bool = False  # the interviewer was heard asking it
     asked_line: int | None = None  # id of the transcript line where it was asked
-    stretch_end: int | None = None  # id of the line where the interviewer moved on to another question
+    stretch_end: int | None = (
+        None  # id of the line where the interviewer moved on to another question
+    )
     answered_score: float = 0.0
     best_score: float = 0.0
     fit_score: float = 0.0
     high_passes: int = 0
     evidence_rev: str = ""  # the evidence last counted towards high_passes (a record; counted_revs decides)
-    counted_revs: list[str] = field(default_factory=list)  # every evidence counted towards high_passes, once each
+    counted_revs: list[str] = field(
+        default_factory=list
+    )  # every evidence counted towards high_passes, once each
     scored_rev: str = ""  # the evidence last fully scored, for the record (app's cache decides what is sent again)
-    early_line: int | None = None  # first line of earlier talk that already looked like an answer
-    decision_lines: list[int] = field(default_factory=list)  # the lines Jev's tick rested on
-    pass_lines: list[list[int]] = field(default_factory=list)  # the lines behind each counted pass
+    early_line: int | None = (
+        None  # first line of earlier talk that already looked like an answer
+    )
+    decision_lines: list[int] = field(
+        default_factory=list
+    )  # the lines Jev's tick rested on
+    pass_lines: list[list[int]] = field(
+        default_factory=list
+    )  # the lines behind each counted pass
     decided_by: str | None = None
     decided_at: str | None = None
     decision_score: float | None = None
     skip_reason: str | None = None
     plan_review: dict | None = None
-    review_after: int | None = None  # superseded evidence before this turn cannot tick it again
+    review_after: int | None = (
+        None  # superseded evidence before this turn cannot tick it again
+    )
     partial_at_stop: bool = False
-    windows: list = field(default_factory=list)  # per ask: [start, end or None]; recomputed, never trusted from a file
-    early_answer: bool = False  # evidence outside this question's own windows; never ticks by itself
+    windows: list = field(
+        default_factory=list
+    )  # per ask: [start, end or None]; recomputed, never trusted from a file
+    early_answer: bool = (
+        False  # evidence outside this question's own windows; never ticks by itself
+    )
     not_checked: bool = False  # a closed check returned nothing usable
-    raw_best: float | None = None  # highest answered or part value returned, scope gate or not
+    raw_best: float | None = (
+        None  # highest answered or part value returned, scope gate or not
+    )
     scope_best: float | None = None  # highest scope value returned
     decision_window: int | None = None  # window index of the last counted pass
     decision_rev: str | None = None  # revision of that pass; never printed
     decision_scope: float | None = None
     decision_part0: float | None = None  # None on a single-line question
-    decision_support: list = field(default_factory=list)  # ids of the scoring events this tick rests on
+    decision_support: list = field(
+        default_factory=list
+    )  # ids of the scoring events this tick rests on
+
+    if TYPE_CHECKING:
+        # The concrete Question and Followup subclasses provide this property.
+        @property
+        def key(self) -> str: ...
 
     def __post_init__(self) -> None:
         """Offer bookkeeping stays off the saved record. Fresh items and old saves start from the same defaults."""
@@ -82,9 +110,9 @@ class Item:
         if not hasattr(self, "reopens"):
             self.reopens = 0
         if not hasattr(self, "scope_blocked_revs"):
-            self.scope_blocked_revs = {}
+            self.scope_blocked_revs: dict[int, list[str]] = {}
         if not hasattr(self, "window_revs"):
-            self.window_revs = {}
+            self.window_revs: dict[int, list[str]] = {}
 
     @property
     def answered(self) -> bool:
@@ -97,9 +125,17 @@ class Item:
     @property
     def partial(self) -> bool:
         """Asked, not ticked, but Jev saw part of an answer."""
-        return self.status == "open" and (self.partial_at_stop or (self.asked and self.best_score >= 0.3))
+        return self.status == "open" and (
+            self.partial_at_stop or (self.asked and self.best_score >= 0.3)
+        )
 
-    def decide(self, status: str, by: str, score: float | None = None, reason: str | None = None) -> None:
+    def decide(
+        self,
+        status: str,
+        by: str,
+        score: float | None = None,
+        reason: str | None = None,
+    ) -> None:
         self.status, self.decided_by, self.decision_score = status, by, score
         self.decided_at = datetime.now().strftime("%H:%M:%S")
         self.skip_reason = reason if status == "skipped" else None
@@ -120,22 +156,44 @@ class Item:
 class Question(Item):
     number: int = 0
     section: str | None = None
-    followups: list["Followup"] = field(default_factory=list)
-    parts: list[str] = field(default_factory=list)  # the question, then each indented line, for display only
-    notes: list[str] = field(default_factory=list)  # indented code block under it: shown to you, never scored
-    intro: list[str] = field(default_factory=list)  # plain lines just before it: what to say first
+    followups: list[Followup] = field(default_factory=list)
+    parts: list[str] = field(
+        default_factory=list
+    )  # the question, then each indented line, for display only
+    notes: list[str] = field(
+        default_factory=list
+    )  # indented code block under it: shown to you, never scored
+    intro: list[str] = field(
+        default_factory=list
+    )  # plain lines just before it: what to say first
     # For a question with several lines (parts), each line is scored on its own:
     part_best: list[float] = field(default_factory=list)  # best score per line
-    part_hits: list[int] = field(default_factory=list)  # passes over the bar per line, on different evidence
-    part_revs: list[str] = field(default_factory=list)  # the evidence last counted per line (a record)
-    part_counted: list[list[str]] = field(default_factory=list)  # per line: every evidence counted, once each
-    part_covered: list[int] | None = None  # exact part indices, unavailable in older saves
+    part_hits: list[int] = field(
+        default_factory=list
+    )  # passes over the bar per line, on different evidence
+    part_revs: list[str] = field(
+        default_factory=list
+    )  # the evidence last counted per line (a record)
+    part_counted: list[list[str]] = field(
+        default_factory=list
+    )  # per line: every evidence counted, once each
+    part_covered: list[int] | None = (
+        None  # exact part indices, unavailable in older saves
+    )
     parts_answered: int = 0  # lines that count as answered
-    part_lines: list[list[int]] = field(default_factory=list)  # per line: transcript ids its scores over the bar came from
+    part_lines: list[list[int]] = field(
+        default_factory=list
+    )  # per line: transcript ids its scores over the bar came from
 
     def clear_parts(self) -> None:
         """Forget every line score (a correction or a hand-back to Jev): they rest on old evidence."""
-        self.part_best, self.part_hits, self.part_revs, self.part_lines, self.parts_answered = [], [], [], [], 0
+        (
+            self.part_best,
+            self.part_hits,
+            self.part_revs,
+            self.part_lines,
+            self.parts_answered,
+        ) = [], [], [], [], 0
         self.part_counted, self.part_covered = [], None
 
     def parts_state(self) -> list:
@@ -150,19 +208,28 @@ class Question(Item):
 
     @property
     def parts_total(self) -> int:
-        lines = [p for p in self.parts if p.strip()]  # the same rule as jev.scored_parts
+        lines = [
+            p for p in self.parts if p.strip()
+        ]  # the same rule as jev.scored_parts
         return len(lines) if len(lines) > 1 else 0
 
     @property
     def partial(self) -> bool:
         """Open, and either some of its lines answered, or asked with part of an answer seen (in the whole
         question or in one of its lines)."""
-        return self.status == "open" and (super().partial or self.parts_answered > 0
-                                          or (self.asked and max(self.part_best, default=0.0) >= 0.3))
+        return self.status == "open" and (
+            super().partial
+            or self.parts_answered > 0
+            or (self.asked and max(self.part_best, default=0.0) >= 0.3)
+        )
 
     def guide(self) -> dict:
         """The display-only fields, which a reset must keep."""
-        return {"parts": list(self.parts), "notes": list(self.notes), "intro": list(self.intro)}
+        return {
+            "parts": list(self.parts),
+            "notes": list(self.notes),
+            "intro": list(self.intro),
+        }
 
     @property
     def key(self) -> str:
@@ -171,7 +238,9 @@ class Question(Item):
 
 @dataclass
 class Followup(Item):
-    key_: str = ""  # "4.1" = first follow-up under question 4; "f1" = first question on its own
+    key_: str = (
+        ""  # "4.1" = first follow-up under question 4; "f1" = first question on its own
+    )
     source: str = "ai"  # "ai" (over MCP) or "live" (heard on the call)
     asked_live: bool = False  # asked during the call without being on the list
     from_line: int | None = None  # the flagged answer this follow-up digs into
@@ -189,9 +258,15 @@ class Followup(Item):
 class Questions:
     title: str
     questions: list[Question]
-    planned_minutes: int | None = None  # optional Length line: the call's planned length, never a question
-    terms: list[str] = field(default_factory=list)  # ## Terms: names and terms, never questions
-    reminders: list[str] = field(default_factory=list)  # Reminder lines before the first question, never questions
+    planned_minutes: int | None = (
+        None  # optional Length line: the call's planned length, never a question
+    )
+    terms: list[str] = field(
+        default_factory=list
+    )  # ## Terms: names and terms, never questions
+    reminders: list[str] = field(
+        default_factory=list
+    )  # Reminder lines before the first question, never questions
 
 
 def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questions:
@@ -208,7 +283,8 @@ def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questio
     A `## Terms` section lists names and terms. Its lines are never questions, never a section in the
     list, and never scored."""
     questions: list[Question] = []
-    title, section, in_fence, fence_owner, intro = None, None, False, None, []
+    title, section, in_fence, fence_owner = None, None, False, None
+    intro: list[str] = []
     planned: int | None = None
     terms: list[str] = []
     reminders: list[str] = []
@@ -224,7 +300,9 @@ def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questio
             else:
                 in_fence = True
                 indented = line[:1].isspace()
-                fence_owner = questions[-1] if indented and questions and not intro else None
+                fence_owner = (
+                    questions[-1] if indented and questions and not intro else None
+                )
             continue
         if in_fence:
             if in_terms:
@@ -268,7 +346,8 @@ def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questio
                     raise ValueError("The planned length is set more than once.")
                 if not 1 <= minutes <= MAX_PLANNED_MINUTES:
                     raise ValueError(
-                        f"The planned length must be between 1 and {MAX_PLANNED_MINUTES} minutes.")
+                        f"The planned length must be between 1 and {MAX_PLANNED_MINUTES} minutes."
+                    )
                 planned = minutes
                 intro = []
                 continue
@@ -278,7 +357,9 @@ def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questio
                 if not text:
                     raise ValueError("A reminder line is empty.")
                 if len(text) > MAX_REMINDER_CHARS:
-                    raise ValueError(f"A reminder is longer than {MAX_REMINDER_CHARS} characters.")
+                    raise ValueError(
+                        f"A reminder is longer than {MAX_REMINDER_CHARS} characters."
+                    )
                 reminders.append(text)
                 if len(reminders) > MAX_REMINDERS:
                     raise ValueError(f"More than {MAX_REMINDERS} reminders.")
@@ -286,8 +367,15 @@ def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questio
         item = LIST_ITEM.match(line)
         if item and not item.group(1):
             text = item.group(2)
-            questions.append(Question(text=text, number=len(questions) + 1, section=section, parts=[text],
-                                      intro=intro))
+            questions.append(
+                Question(
+                    text=text,
+                    number=len(questions) + 1,
+                    section=section,
+                    parts=[text],
+                    intro=intro,
+                )
+            )
             intro = []
         elif questions and line.strip() and (item or line[:1].isspace()):
             intro = []  # a plain line followed by more of the question was not an opening line
@@ -301,15 +389,26 @@ def parse_questions(markdown: str, fallback_title: str = "Questions") -> Questio
             intro.append(line.strip())
     for q in questions:
         if len(q.text) > MAX_QUESTION_CHARS:
-            raise ValueError(f"Question {q.number} is longer than {MAX_QUESTION_CHARS} characters.")
+            raise ValueError(
+                f"Question {q.number} is longer than {MAX_QUESTION_CHARS} characters."
+            )
         if sum(len(n) for n in q.notes + q.intro) > MAX_NOTE_CHARS:
-            raise ValueError(f"The notes for question {q.number} are longer than {MAX_NOTE_CHARS} characters.")
+            raise ValueError(
+                f"The notes for question {q.number} are longer than {MAX_NOTE_CHARS} characters."
+            )
     if not questions:
-        raise ValueError("No questions found: write each question as a list item (- or 1.).")
+        raise ValueError(
+            "No questions found: write each question as a list item (- or 1.)."
+        )
     if len(questions) > MAX_QUESTIONS:
         raise ValueError(f"More than {MAX_QUESTIONS} questions.")
-    return Questions(title=title or fallback_title, questions=questions, planned_minutes=planned,
-                     terms=terms, reminders=reminders)
+    return Questions(
+        title=title or fallback_title,
+        questions=questions,
+        planned_minutes=planned,
+        terms=terms,
+        reminders=reminders,
+    )
 
 
 def _mark(item: Item) -> str:
@@ -320,36 +419,64 @@ def _note(item: Item) -> str:
     if item.status == "deferred":
         return " *(deferred)*"
     if item.skipped:
-        return " *(skipped" + (f": {item.skip_reason}" if item.skip_reason else "") + ")*"
+        return (
+            " *(skipped" + (f": {item.skip_reason}" if item.skip_reason else "") + ")*"
+        )
     if item.answered and item.decided_by:
         return f" *(ticked by {item.decided_by})*"
     if item.partial:
-        done, total = getattr(item, "parts_answered", 0), getattr(item, "parts_total", 0)
-        return f" *(partly answered: {done} of {total} lines)*" if done and total else " *(partly answered)*"
+        done, total = (
+            getattr(item, "parts_answered", 0),
+            getattr(item, "parts_total", 0),
+        )
+        return (
+            f" *(partly answered: {done} of {total} lines)*"
+            if done and total
+            else " *(partly answered)*"
+        )
     if item.asked:
         return " *(asked, not answered)*"
     return ""
 
 
-def render_results(title: str, started: datetime, questions: list[Question], loose: list[Followup],
-                   usage: dict | None = None, transcript: list[dict] | None = None) -> str:
-    lines = [f"# {title}: results", "", f"Call started {started.strftime('%d-%b-%Y %H:%M')}."]
+def render_results(
+    title: str,
+    started: datetime,
+    questions: list[Question],
+    loose: list[Followup],
+    usage: dict | None = None,
+    transcript: list[dict] | None = None,
+) -> str:
+    lines = [
+        f"# {title}: results",
+        "",
+        f"Call started {started.strftime('%d-%b-%Y %H:%M')}.",
+    ]
     if usage:
         complete = usage.get("cost_complete", True)
-        lines.append(f"Jev: {usage['requests']} requests, {usage['input_tokens']:,} input tokens, "
-                     + (f"about US${usage['estimated_cost_usd']:.3f}." if complete else
-                        f"at least US${usage['estimated_cost_usd']:.3f} (some replies had no usage receipt)."))
+        lines.append(
+            f"Jev: {usage['requests']} requests, {usage['input_tokens']:,} input tokens, "
+            + (
+                f"about US${usage['estimated_cost_usd']:.3f}."
+                if complete
+                else f"at least US${usage['estimated_cost_usd']:.3f} (some replies had no usage receipt)."
+            )
+        )
     lines.append("")
 
     def append_review(item: Item, indent: str = "    ") -> None:
         review = answer_review(item, transcript or [])
         for turn in review["evidence"]:
-            excerpt = re.sub(r"([\\`*_[\]<>~|:])", r"\\\1", " ".join(turn["text"].split()))
+            excerpt = re.sub(
+                r"([\\`*_[\]<>~|:])", r"\\\1", " ".join(turn["text"].split())
+            )
             lines.append(f"{indent}- Scoring evidence ({turn['clock']}): {excerpt}")
         for part in review["missing"]:
             lines.append(f"{indent}- Needs confirmation: {part}")
         if item.plan_review:
-            lines.append(f"{indent}- Plan review: {item.plan_review['action']} ({item.plan_review['clock']})")
+            lines.append(
+                f"{indent}- Plan review: {item.plan_review['action']} ({item.plan_review['clock']})"
+            )
 
     section = None
     for q in questions:
@@ -373,10 +500,17 @@ def render_results(title: str, started: datetime, questions: list[Question], loo
 
 
 def render_transcript(title: str, started: datetime, lines_: list[dict]) -> str:
-    out = [f"# {title}: transcript", "", f"Call started {started.strftime('%d-%b-%Y %H:%M')}.", ""]
+    out = [
+        f"# {title}: transcript",
+        "",
+        f"Call started {started.strftime('%d-%b-%Y %H:%M')}.",
+        "",
+    ]
     for line in lines_:
         out.append(f"**{line['speaker']}** ({line['clock']}): {line['text']}")
         for edit in line.get("date_reviews", []):
-            out.append(f"    Date {edit['action']} by {edit['source']}: {edit['original']} → {edit['replacement']}")
+            out.append(
+                f"    Date {edit['action']} by {edit['source']}: {edit['original']} → {edit['replacement']}"
+            )
         out.append("")
     return "\n".join(out).strip() + "\n"

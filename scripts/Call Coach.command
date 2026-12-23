@@ -16,7 +16,9 @@ if curl -s -o /dev/null "http://127.0.0.1:${CALL_COACH_PORT:-4800}/"; then
 fi
 echo "Starting Call Coach. Leave this window open until the call is over. Log: $LOG"
 # Call Coach writes to the log, not this window, so closing the window cannot break its output.
-.venv/bin/call-coach $([ -n "${CALL_COACH_NO_OPEN:-}" ] || echo --open) >>"$LOG" 2>&1 </dev/null &
+args=()
+if [ -z "${CALL_COACH_NO_OPEN:-}" ]; then args+=(--open); fi
+.venv/bin/call-coach "${args[@]}" >>"$LOG" 2>&1 </dev/null &
 service=$!
 tail -n 0 -f "$LOG" &
 viewer=$!

@@ -13,6 +13,7 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from typing import ClassVar
 
 from starlette.requests import Request
 
@@ -25,9 +26,16 @@ from .test_core import FakeJev, fresh_session, line
 
 def event_request():
     scope = {
-        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
-        "method": "GET", "scheme": "http", "path": "/events", "raw_path": b"/events",
-        "query_string": b"", "headers": [], "client": ("127.0.0.1", 123),
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/events",
+        "raw_path": b"/events",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 123),
         "server": ("127.0.0.1", 9),
     }
 
@@ -54,7 +62,15 @@ def invented_lines(count=1800, minutes=85):
     for i in range(count):
         start = i * span / (count - 1)
         who = "You" if i % 2 == 0 else "Them"
-        rows.append(line(i, who, f"Invented turn {i} about a made up shop.", start=start, end=start + 1))
+        rows.append(
+            line(
+                i,
+                who,
+                f"Invented turn {i} about a made up shop.",
+                start=start,
+                end=start + 1,
+            )
+        )
     return rows
 
 
@@ -70,10 +86,13 @@ class QuietClient:
 
         class Response:
             status_code = status
-            headers = {"retry-after": "0"}
+            headers: ClassVar[dict[str, str]] = {"retry-after": "0"}
 
             def json(self):
-                return {"answers": answers, "usage": {"input_tokens": 3, "output_tokens": 1}}
+                return {
+                    "answers": answers,
+                    "usage": {"input_tokens": 3, "output_tokens": 1},
+                }
 
             def raise_for_status(self):
                 return None
@@ -86,7 +105,9 @@ class QuietClient:
 
 def jev_client(limits):
     os.environ["CC_TEST_KEY"] = "invented"
-    client = JevClient({"api_key_env": "CC_TEST_KEY", "url": "https://jev.invalid/v1"}, limits)
+    client = JevClient(
+        {"api_key_env": "CC_TEST_KEY", "url": "https://jev.invalid/v1"}, limits
+    )
     return client
 
 
@@ -156,7 +177,9 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             producer = asyncio.create_task(produce())
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline and "heartbeat" not in seen:
-                kind, _payload = parse_event(await asyncio.wait_for(iterator.__anext__(), 5))
+                kind, _payload = parse_event(
+                    await asyncio.wait_for(iterator.__anext__(), 5)
+                )
                 now = time.monotonic()
                 gaps.append(now - last)
                 last = now
@@ -182,7 +205,9 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         folder = Path(os.environ["CALL_COACH_HOME"]) / "bounds-stream"
         folder.mkdir(exist_ok=True)
         s.questions_path = folder / "questions.md"
-        s.questions_path.write_text("# Invented\n\n- When did the invented shop open?\n", encoding="utf-8")
+        s.questions_path.write_text(
+            "# Invented\n\n- When did the invented shop open?\n", encoding="utf-8"
+        )
         app.jev = Waiting()
         app.FINAL_SECONDS = 30
         started = time.monotonic()
@@ -277,12 +302,16 @@ class CeilingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(retry.stats.attempts, 1)
         self.assertEqual(retry.health.state, "ok")
 
-    async def test_the_201st_contradiction_is_not_sent_and_a_hand_tick_still_works(self):
+    async def test_the_201st_contradiction_is_not_sent_and_a_hand_tick_still_works(
+        self,
+    ):
         s = fresh_session()
         s.state = "listening"
-        s.lines = [line(0, "You", "When did the invented shop open?"),
-                   line(1, "Them", "It opened in an invented March."),
-                   line(2, "Them", "The opening was an invented April.")]
+        s.lines = [
+            line(0, "You", "When did the invented shop open?"),
+            line(1, "Them", "It opened in an invented March."),
+            line(2, "Them", "The opening was an invented April."),
+        ]
         q = s.questions[0]
         q.decide("answered", "jev", 0.9)
         q.decision_lines = [1]
@@ -315,9 +344,11 @@ class CeilingTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_recheck_limit_still_matches_and_ticks_a_later_question(self):
         s = fresh_session()
         s.state = "listening"
-        s.lines = [line(0, "You", "When did the invented shop open?"),
-                   line(1, "Them", "It opened in an invented March."),
-                   line(2, "Them", "The opening was an invented April.")]
+        s.lines = [
+            line(0, "You", "When did the invented shop open?"),
+            line(1, "Them", "It opened in an invented March."),
+            line(2, "Them", "The opening was an invented April."),
+        ]
         q = s.questions[0]
         q.decide("answered", "jev", 0.9)
         q.decision_lines = [1]
@@ -326,11 +357,19 @@ class CeilingTests(unittest.IsolatedAsyncioTestCase):
         client = self.open_client(limits)
 
         async def match_later(text, context, group, parents, terms=None):
-            return LineCheck(is_question=0.99, match="3", match_score=0.99, match_margin=0.9,
-                             substantive=0.99, injection=0.0)
+            return LineCheck(
+                is_question=0.99,
+                match="3",
+                match_score=0.99,
+                match_margin=0.9,
+                substantive=0.99,
+                injection=0.0,
+            )
 
         async def keep_scoring(lines, items, **kwargs):
-            return {item.key: (0.99, None) for item in items} | {f"{item.key}/scope": (0.99, None) for item in items}
+            return {item.key: (0.99, None) for item in items} | {
+                f"{item.key}/scope": (0.99, None) for item in items
+            }
 
         client.check_interviewer_turn = match_later
         client.score = keep_scoring
@@ -344,7 +383,12 @@ class CeilingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(s.scoring_limit)
         self.assertIn("Scoring continues.", s.recheck_limit)
         self.assertNotIn("scoring has stopped", s.recheck_limit)
-        later = line(3, "You", "How many invented emails went out from the made up shop?", screened=False)
+        later = line(
+            3,
+            "You",
+            "How many invented emails went out from the made up shop?",
+            screened=False,
+        )
         s.lines.append(later)
         await app.review_line(later)
         self.assertEqual(later.get("asked"), "3")
@@ -376,12 +420,16 @@ class StopStateTests(unittest.IsolatedAsyncioTestCase):
         folder = Path(os.environ["CALL_COACH_HOME"]) / "bounds-stop"
         folder.mkdir(exist_ok=True)
         s.questions_path = folder / "questions.md"
-        s.questions_path.write_text("# Invented\n\n- When did the invented shop open?\n", encoding="utf-8")
+        s.questions_path.write_text(
+            "# Invented\n\n- When did the invented shop open?\n", encoding="utf-8"
+        )
         s.started = datetime(2026, 6, 1, 9, 0, 0)
         s.state = "listening"
-        s.lines = [line(0, "You", "When did the invented shop open?"),
-                   line(1, "Them", "It opened in an invented March."),
-                   line(2, "Them", "Actually it was an invented April.")]
+        s.lines = [
+            line(0, "You", "When did the invented shop open?"),
+            line(1, "Them", "It opened in an invented March."),
+            line(2, "Them", "Actually it was an invented April."),
+        ]
         q = s.questions[0]
         q.decide("answered", "jev", 0.9)
         q.decision_lines = [1]
@@ -438,7 +486,9 @@ class StopStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("scoring has stopped", s.scoring_limit)
         self.assertIn("Stop pass limit reached.", s.status)
         saved = json.loads((store.call_dir(s.call_id) / "results.json").read_text())
-        self.assertTrue(any("scoring has stopped" in note for note in saved["problems"]))
+        self.assertTrue(
+            any("scoring has stopped" in note for note in saved["problems"])
+        )
 
 
 class TidyTests(unittest.IsolatedAsyncioTestCase):
@@ -453,18 +503,24 @@ class TidyTests(unittest.IsolatedAsyncioTestCase):
         saved = s.record()
         self.assertEqual(saved["questions"][0]["decision_support"], [])
         self.assertEqual(q.decision_support, [7, "nope", True])
-        loaded = app.item_from_record({
-            "text": "When did the invented shop open?",
-            "number": 1,
-            "decision_support": [4, "nope", True, 4.5, {"id": 4}],
-            "scoring_events": [{"id": 4, "key": "1"}, {"id": "nope", "key": "1"}],
-        }, Question)
+        loaded = app.item_from_record(
+            {
+                "text": "When did the invented shop open?",
+                "number": 1,
+                "decision_support": [4, "nope", True, 4.5, {"id": 4}],
+                "scoring_events": [{"id": 4, "key": "1"}, {"id": "nope", "key": "1"}],
+            },
+            Question,
+        )
         self.assertEqual(loaded.decision_support, [4])
-        again = app.item_from_record({
-            "text": "When did the invented shop open?",
-            "number": 1,
-            "decision_support": [4, "nope"],
-        }, Question)
+        again = app.item_from_record(
+            {
+                "text": "When did the invented shop open?",
+                "number": 1,
+                "decision_support": [4, "nope"],
+            },
+            Question,
+        )
         self.assertEqual(again.decision_support, [])
 
     def test_event_by_id_rejects_duplicates_non_events_and_a_mismatched_index(self):
@@ -472,13 +528,24 @@ class TidyTests(unittest.IsolatedAsyncioTestCase):
         s.lines = [line(12, "Them", "Invented answer about a made up shop.")]
         q = s.questions[0]
         q.windows = [[0, 20]]
-        entry = app.append_scoring_event(q, "live", 0, app.revision([s.lines[0]]), [12], 0.8, 0.9, None)
+        entry = app.append_scoring_event(
+            q, "live", 0, app.revision([s.lines[0]]), [12], 0.8, 0.9, None
+        )
         real = app.event_by_id(entry)
         self.assertIs(real, s.scoring_index[entry])
         twin = app.ScoringEvent(
-            id=real.id, key=real.key, phase=real.phase, window=real.window,
-            raw_start=real.raw_start, raw_end=real.raw_end, revision=real.revision,
-            lines=real.lines, score=real.score, scope=real.scope, part0=real.part0)
+            id=real.id,
+            key=real.key,
+            phase=real.phase,
+            window=real.window,
+            raw_start=real.raw_start,
+            raw_end=real.raw_end,
+            revision=real.revision,
+            lines=real.lines,
+            score=real.score,
+            scope=real.scope,
+            part0=real.part0,
+        )
         s.scoring_events.append(twin)
         self.assertIsNone(app.event_by_id(entry))
         s.scoring_events.pop()
@@ -486,9 +553,18 @@ class TidyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(app.event_by_id(entry))
         s.scoring_index[entry] = real
         other = app.ScoringEvent(
-            id=real.id, key=real.key, phase=real.phase, window=real.window,
-            raw_start=real.raw_start, raw_end=real.raw_end, revision=real.revision,
-            lines=real.lines, score=real.score, scope=0.2, part0=real.part0)
+            id=real.id,
+            key=real.key,
+            phase=real.phase,
+            window=real.window,
+            raw_start=real.raw_start,
+            raw_end=real.raw_end,
+            revision=real.revision,
+            lines=real.lines,
+            score=real.score,
+            scope=0.2,
+            part0=real.part0,
+        )
         s.scoring_index[entry] = other
         self.assertIsNone(app.event_by_id(entry))
         self.assertEqual(s.scoring_events[0].scope, 0.9)

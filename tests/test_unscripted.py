@@ -3,7 +3,14 @@
 import unittest
 
 from callcoach import app
-from callcoach.jev import ELSEWHERE, LineCheck, apply_final_scores, apply_scores, emit_trace, part_key
+from callcoach.jev import (
+    ELSEWHERE,
+    LineCheck,
+    apply_final_scores,
+    apply_scores,
+    emit_trace,
+    part_key,
+)
 from callcoach.questions import Question
 
 from .fixtures_unscripted import fill, journey, session, turn
@@ -17,14 +24,18 @@ def _support(item, window, lines, score, scope, part0, revision=None):
         by_id = {line["id"]: line for line in app.session.lines}
         ordered = [by_id[n] for n in ids if n in by_id]
         revision = app.revision(ordered)
-    return app.append_scoring_event(item, "live", window, revision, ids, score, scope, part0)
+    return app.append_scoring_event(
+        item, "live", window, revision, ids, score, scope, part0
+    )
 
 
 def _tick(item, support):
     item.status = "answered"
     item.decided_by = "jev"
     item.decision_support = list(support)
-    item.decision_lines = sorted({n for event_id in support for n in app.event_by_id(event_id).lines})
+    item.decision_lines = sorted(
+        {n for event_id in support for n in app.event_by_id(event_id).lines}
+    )
     last = app.event_by_id(support[-1]) if support else None
     if last is None:
         return
@@ -40,7 +51,9 @@ class OrderTests(unittest.TestCase):
         self.s = session()
 
     def test_earliest_open_after_out_of_order(self):
-        app.mark_asked("4", turn(1, "You", "Where should the next workshop be held this spring?"))
+        app.mark_asked(
+            "4", turn(1, "You", "Where should the next workshop be held this spring?")
+        )
         self.assertEqual(self.s.next_item()[0].number, 1)
 
     def test_back_badge(self):
@@ -100,8 +113,15 @@ class MatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_generic_aside_never_matches_main_path(self):
         s = session()
         s.lines = [turn(0, "You", "Can you see my screen?")]
-        app.jev = FakeJev(interviewer=LineCheck(is_question=0.99, match="1", match_score=0.99, match_margin=0.9,
-                                                 substantive=0.99))
+        app.jev = FakeJev(
+            interviewer=LineCheck(
+                is_question=0.99,
+                match="1",
+                match_score=0.99,
+                match_margin=0.9,
+                substantive=0.99,
+            )
+        )
         before = s.next_item()[0].number
         await app.review_line(s.lines[0])
         self.assertFalse(any(q.asked for q in s.questions))
@@ -112,7 +132,11 @@ class MatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_generic_clear_none_records_off_list_not_a_listed_question(self):
         s = session()
         s.lines = [turn(0, "You", "Can you see my screen?")]
-        app.jev = FakeJev(interviewer=LineCheck(is_question=0.99, match=None, substantive=0.99, injection=0.0))
+        app.jev = FakeJev(
+            interviewer=LineCheck(
+                is_question=0.99, match=None, substantive=0.99, injection=0.0
+            )
+        )
         await app.review_line(s.lines[0])
         self.assertFalse(any(q.asked for q in s.questions))
         self.assertEqual(len(s.loose), 1)
@@ -133,20 +157,35 @@ class MatchTests(unittest.IsolatedAsyncioTestCase):
                 calls.append("reask")
                 return {}
 
-        app.jev = Counting(interviewer=LineCheck(is_question=0.99, match="unclear", candidates=["1"],
-                                                  substantive=0.99))
+        app.jev = Counting(
+            interviewer=LineCheck(
+                is_question=0.99, match="unclear", candidates=["1"], substantive=0.99
+            )
+        )
         await app.review_line(s.lines[0])
         self.assertEqual(calls, [])
 
     async def test_distant_match_needs_0_9_and_0_3(self):
         s = session()
         text = "Where exactly should the next workshop be held for the whole team?"
-        weak = LineCheck(is_question=0.99, match="4", match_score=0.8, match_margin=0.2, substantive=0.99)
+        weak = LineCheck(
+            is_question=0.99,
+            match="4",
+            match_score=0.8,
+            match_margin=0.2,
+            substantive=0.99,
+        )
         s.lines = [turn(0, "You", text)]
         app.jev = FakeJev(interviewer=weak)
         await app.review_line(s.lines[0])
         self.assertFalse(s.questions[3].asked)
-        strong = LineCheck(is_question=0.99, match="4", match_score=0.95, match_margin=0.4, substantive=0.99)
+        strong = LineCheck(
+            is_question=0.99,
+            match="4",
+            match_score=0.95,
+            match_margin=0.4,
+            substantive=0.99,
+        )
         s.lines.append(turn(1, "You", text))
         app.jev.interviewer = strong
         await app.review_line(s.lines[1])
@@ -154,9 +193,22 @@ class MatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rejected_match_is_unclear_not_off_list(self):
         s = session()
-        s.lines = [turn(0, "You", "Where exactly should the next workshop be held for the whole team?")]
-        app.jev = FakeJev(interviewer=LineCheck(is_question=0.99, match="8", match_score=0.8,
-                                                 match_margin=0.2, substantive=0.99))
+        s.lines = [
+            turn(
+                0,
+                "You",
+                "Where exactly should the next workshop be held for the whole team?",
+            )
+        ]
+        app.jev = FakeJev(
+            interviewer=LineCheck(
+                is_question=0.99,
+                match="8",
+                match_score=0.8,
+                match_margin=0.2,
+                substantive=0.99,
+            )
+        )
         await app.review_line(s.lines[0])
         self.assertEqual(s.loose, [])
         self.assertTrue(s.lines[0].get("asked_unclear"))
@@ -164,7 +216,11 @@ class MatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_other_speaker_never_marks_a_question_asked(self):
         s = session()
         s.lines = [turn(0, "Them", "Who owns the weekly plan for this team?")]
-        app.jev = FakeJev(interviewer=LineCheck(is_question=0.99, match="1", match_score=0.99, match_margin=0.9))
+        app.jev = FakeJev(
+            interviewer=LineCheck(
+                is_question=0.99, match="1", match_score=0.99, match_margin=0.9
+            )
+        )
         await app.review_line(s.lines[0])
         self.assertFalse(any(q.asked for q in s.questions))
 
@@ -204,7 +260,9 @@ class WindowTests(unittest.TestCase):
         app.mark_asked("1", s.lines[10])
         app.mark_asked("1", s.lines[75])
         self.assertEqual(len(s.questions[0].windows), 2)
-        self.assertEqual(s.questions[0].windows[0][1] - s.questions[0].windows[0][0], 60)
+        self.assertEqual(
+            s.questions[0].windows[0][1] - s.questions[0].windows[0][0], 60
+        )
 
     def test_window_cap_60(self):
         s = fill(session(), 80)
@@ -218,8 +276,14 @@ class WindowTests(unittest.TestCase):
         app.mark_asked("1", s.lines[0])
         ids = [t["id"] for t in s.lines]
         rev = app.revision(app.window_evidence(q, 0, None))
-        apply_scores([q], {"1": (0.9, None), "1/scope": (0.9, None)}, {"1": rev}, app.limits,
-                     ids, {"1": 0})
+        apply_scores(
+            [q],
+            {"1": (0.9, None), "1/scope": (0.9, None)},
+            {"1": rev},
+            app.limits,
+            ids,
+            {"1": 0},
+        )
         self.assertEqual(q.decided_by, "jev")
         for n in range(6, 200):
             s.lines.append(turn(n, "Them", f"Turn {n} about the weather today."))
@@ -249,16 +313,32 @@ class PartTickTests(unittest.TestCase):
         s = session()
         q = s.questions[1]
         q.asked = True
-        apply_scores([q], {"2": (0.1, None), part_key("2", 0): (0.7, None), part_key("2", 1): (0.1, None)},
-                     {"2": "a"}, app.limits)
+        apply_scores(
+            [q],
+            {
+                "2": (0.1, None),
+                part_key("2", 0): (0.7, None),
+                part_key("2", 1): (0.1, None),
+            },
+            {"2": "a"},
+            app.limits,
+        )
         self.assertTrue(q.answered)
 
     def test_sub_items_cannot_tick_without_part0(self):
         s = session()
         q = s.questions[1]
         q.asked = True
-        apply_scores([q], {"2": (0.9, None), part_key("2", 0): (0.1, None), part_key("2", 1): (0.9, None)},
-                     {"2": "a"}, app.limits)
+        apply_scores(
+            [q],
+            {
+                "2": (0.9, None),
+                part_key("2", 0): (0.1, None),
+                part_key("2", 1): (0.9, None),
+            },
+            {"2": "a"},
+            app.limits,
+        )
         self.assertFalse(q.answered)
 
     def test_single_line_still_0_45(self):
@@ -288,10 +368,14 @@ class EarlyAndCheckTests(unittest.IsolatedAsyncioTestCase):
     def test_early_answer_flag_no_tick(self):
         s = session()
         q = s.questions[2]
-        lines = [turn(0, "Them", "Four people joined."), turn(1, "You", "Thanks for that.")]
+        lines = [
+            turn(0, "Them", "Four people joined."),
+            turn(1, "You", "Thanks for that."),
+        ]
         s.lines = lines
         rev = app.revision(lines)
         from callcoach.jev import answers_by_name
+
         scores = {"3": (0.7, 0.2), "3/scope": (0.8, None)}
         app.cache.setdefault("answers", {})[rev] = answers_by_name([q], scores, True)
         app.apply_window(lines, rev, [q])
@@ -319,7 +403,9 @@ class EarlyAndCheckTests(unittest.IsolatedAsyncioTestCase):
         s = session()
         q = s.questions[0]
         q.asked = True
-        apply_scores([q], {"1": (0.8, None), "1/scope": (0.1, None)}, {"1": "a"}, app.limits)
+        apply_scores(
+            [q], {"1": (0.8, None), "1/scope": (0.1, None)}, {"1": "a"}, app.limits
+        )
         self.assertFalse(q.answered)
         self.assertEqual(q.raw_best, 0.8)
         self.assertEqual(q.scope_best, 0.1)
@@ -395,11 +481,19 @@ class EarlyAndCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(s.questions[5].not_checked)
         s.state = "saved"
         app.announce_incomplete_checks()
-        self.assertEqual(s.status, "Final check incomplete for question 6. Tick it by hand if it was answered.")
+        self.assertEqual(
+            s.status,
+            "Final check incomplete for question 6. Tick it by hand if it was answered.",
+        )
 
     def test_old_state_without_new_fields_loads(self):
-        record = {"number": 1, "text": "Who owns the weekly plan?", "status": "answered",
-                  "decided_by": ELSEWHERE, "windows": [[0, 5]]}
+        record = {
+            "number": 1,
+            "text": "Who owns the weekly plan?",
+            "status": "answered",
+            "decided_by": ELSEWHERE,
+            "windows": [[0, 5]],
+        }
         item = app.item_from_record(record, Question)
         self.assertEqual(item.decided_by, ELSEWHERE)
         self.assertEqual(item.windows, [])
@@ -451,8 +545,9 @@ class LateAnswerTests(unittest.IsolatedAsyncioTestCase):
                 out = {}
                 for item in items:
                     out[item.key] = (0.9 if hit else 0.2, None)
-                    out[item.key + "/scope"] = (0.9 if hit else 0.9, None)
+                    out[item.key + "/scope"] = (0.9, None)
                 return out
+
         return Tail()
 
     def assert_offered(self, q):
@@ -465,13 +560,13 @@ class LateAnswerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.late_answer_offer_count(), 1)
 
     async def test_answer_after_the_cap_is_offered_not_ticked(self):
-        s, q = self.call()
+        _s, q = self.call()
         app.jev = self.jev()
         await app.score_pass(now=0.0)
         self.assert_offered(q)
 
     async def test_answer_after_the_cap_is_offered_at_stop(self):
-        s, q = self.call()
+        _s, q = self.call()
         app.jev = self.jev()
         await app.final_scores()
         self.assert_offered(q)
@@ -513,7 +608,10 @@ class OracleTests(unittest.TestCase):
 
     def test_two_window_union_is_valid(self):
         q = self._item()
-        entries = [_support(q, 0, [12], 0.50, 0.90, None), _support(q, 1, [42], 0.50, 0.90, None)]
+        entries = [
+            _support(q, 0, [12], 0.50, 0.90, None),
+            _support(q, 1, [42], 0.50, 0.90, None),
+        ]
         _tick(q, entries)
         self.assertEqual(q.decision_lines, [12, 42])
         tally = app.off_topic_tally([q])
@@ -521,7 +619,10 @@ class OracleTests(unittest.TestCase):
 
     def test_two_window_tick_checks_both_passes(self):
         q = self._item()
-        entries = [_support(q, 0, [12], 0.50, 0.90, None), _support(q, 1, [42], 0.10, 0.90, None)]
+        entries = [
+            _support(q, 0, [12], 0.50, 0.90, None),
+            _support(q, 1, [42], 0.10, 0.90, None),
+        ]
         _tick(q, entries)
         tally = app.off_topic_tally([q])
         self.assertGreaterEqual(tally["tick_low_score"], 1)
@@ -620,8 +721,14 @@ class OracleTests(unittest.TestCase):
         self.assertIsNone(end)
         ids = [t["id"] for t in s.lines if t["id"] >= start]
         rev = app.revision(app.window_evidence(q, start, None))
-        apply_scores([q], {"1": (0.8, None), "1/scope": (0.9, None)}, {"1": rev}, app.limits,
-                     ids, {"1": 0})
+        apply_scores(
+            [q],
+            {"1": (0.8, None), "1/scope": (0.9, None)},
+            {"1": rev},
+            app.limits,
+            ids,
+            {"1": 0},
+        )
         self.assertEqual(q.decided_by, "jev")
         for n in range(21, 35):
             s.lines.append(turn(n, "Them", f"Turn {n} about the plan for the year."))
@@ -664,7 +771,9 @@ class OracleTests(unittest.TestCase):
         self.assertFalse(all(v == 0 for v in tally.values()))
         q.decision_support = [99999]
         q.decision_lines = []
-        q.decision_window = q.decision_scope = q.decision_rev = q.decision_part0 = q.decision_score = None
+        q.decision_window = q.decision_scope = q.decision_rev = q.decision_part0 = (
+            q.decision_score
+        ) = None
         tally = app.off_topic_tally([q])
         self.assertGreaterEqual(tally["tick_missing_field"], 1)
         self.assertFalse(all(v == 0 for v in tally.values()))
@@ -676,9 +785,19 @@ class OracleTests(unittest.TestCase):
         self.assertEqual(real.scope, 0.10)
         _tick(q, [entry])
         app.session.scoring_index[entry] = app.ScoringEvent(
-            id=real.id, key=real.key, phase=real.phase, window=real.window,
-            raw_start=real.raw_start, raw_end=real.raw_end, revision=real.revision,
-            lines=real.lines, score=real.score, scope=0.90, part0=real.part0, offer_only=False)
+            id=real.id,
+            key=real.key,
+            phase=real.phase,
+            window=real.window,
+            raw_start=real.raw_start,
+            raw_end=real.raw_end,
+            revision=real.revision,
+            lines=real.lines,
+            score=real.score,
+            scope=0.90,
+            part0=real.part0,
+            offer_only=False,
+        )
         self.assertIsNone(app.event_by_id(entry))
         self.assertEqual(app.session.scoring_events[0].scope, 0.10)
         tally = app.off_topic_tally([q])
@@ -748,7 +867,7 @@ class ScopeBlockedTests(unittest.TestCase):
         self.assertEqual(q.status, "open")
 
     def test_scope_blocked_open_window_stays_silent(self):
-        s, q = self._asked(2, several=True)
+        _s, q = self._asked(2, several=True)
         self._block(q, "rev-one", 0.10, 0.20, part0=0.50)
         self._block(q, "rev-two", 0.10, 0.20, part0=0.70)
         self.assertIsNone(q.windows[0][1])
@@ -785,6 +904,7 @@ class ScopeBlockedTests(unittest.TestCase):
 class TraceTests(unittest.TestCase):
     def test_trace_hook_numbers_only(self):
         from callcoach import jev as jevmod
+
         sentinel = "ZZSENTINELZZ"
         captured = []
         jevmod.trace = lambda **kwargs: captured.append(kwargs)
@@ -794,20 +914,37 @@ class TraceTests(unittest.TestCase):
             q.text = sentinel
             q.asked = True
             s.lines = [turn(0, "Them", sentinel)]
-            apply_scores([q], {"1": (0.2, None), "1/scope": (0.2, None)}, {"1": "a"}, app.limits)
-            emit_trace(q=1, i=0, win=0, length=1, phase="live", scope=0.2, answered=0.2, p0=None,
-                       branch="none", leaked=sentinel)
+            apply_scores(
+                [q], {"1": (0.2, None), "1/scope": (0.2, None)}, {"1": "a"}, app.limits
+            )
+            emit_trace(
+                q=1,
+                i=0,
+                win=0,
+                length=1,
+                phase="live",
+                scope=0.2,
+                answered=0.2,
+                p0=None,
+                branch="none",
+                leaked=sentinel,
+            )
             self.assertTrue(captured)
             for call in captured:
                 blob = " ".join(str(v) for v in call.values())
                 self.assertNotIn(sentinel, blob)
                 for value in call.values():
-                    self.assertTrue(value is None or isinstance(value, (int, float)) or value in jevmod.TRACE_WORDS)
+                    self.assertTrue(
+                        value is None
+                        or isinstance(value, (int, float))
+                        or value in jevmod.TRACE_WORDS
+                    )
         finally:
             jevmod.trace = None
 
     def test_app_never_sets_trace(self):
         from callcoach import jev as jevmod
+
         jevmod.trace = None
         s = session()
         q = s.questions[0]
@@ -835,13 +972,27 @@ class JourneyTests(unittest.IsolatedAsyncioTestCase):
                     "What budget was set for the launch and what was actually spent?": "5",
                     "Who should we hire for the new team?": "6",
                 }.get(text)
-                return LineCheck(is_question=0.99 if found else 0.1, match=found, match_score=0.99,
-                                 match_margin=0.9, substantive=0.2, injection=0.0)
+                return LineCheck(
+                    is_question=0.99 if found else 0.1,
+                    match=found,
+                    match_score=0.99,
+                    match_margin=0.9,
+                    substantive=0.2,
+                    injection=0.0,
+                )
 
             async def check_answer_turn(self, *args, **kwargs):
                 return LineCheck(injection=0.0, substantive=0.2)
 
-            async def score(self, lines, items, with_fit=True, purpose="answers", only=None, terms=None):
+            async def score(
+                self,
+                lines,
+                items,
+                with_fit=True,
+                purpose="answers",
+                only=None,
+                terms=None,
+            ):
                 ids = [line["id"] for line in lines]
                 texts = " ".join(line.get("text") or "" for line in lines)
                 names = {name for item in items for name in score_names(item, with_fit)}
@@ -876,8 +1027,12 @@ class JourneyTests(unittest.IsolatedAsyncioTestCase):
             await app.review_line(line)
             now += 20.0
             await app.score_pass(now=now)
-            seen[line["id"]] = (s.next_item(), [q.asked for q in s.questions],
-                                s.questions[2].early_answer, s.questions[1].status)
+            seen[line["id"]] = (
+                s.next_item(),
+                [q.asked for q in s.questions],
+                s.questions[2].early_answer,
+                s.questions[1].status,
+            )
         for _ in range(8):
             now += 20.0
             await app.score_pass(now=now)
@@ -940,8 +1095,12 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
         _s, q = self._asked()
         event_id = app.hear_reply(q, "live", [12, 13], 0.90, 0.94, None)
         self.assertIsNotNone(event_id)
-        self.assertEqual(app.hear_reply(q, "live", [12, 13], 0.90, 0.94, None), event_id)
-        self.assertEqual(sum(1 for event in app.session.scoring_events if event.id == event_id), 1)
+        self.assertEqual(
+            app.hear_reply(q, "live", [12, 13], 0.90, 0.94, None), event_id
+        )
+        self.assertEqual(
+            sum(1 for event in app.session.scoring_events if event.id == event_id), 1
+        )
         self.assertNotIn(event_id, q.decision_support or [])
         self.assertTrue(app.offer_once_heard([q]))
         self.assertTrue(q.early_answer)
@@ -990,8 +1149,12 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
 
     def test_event_over_cap_or_outside_bounds_not_offered(self):
         _s, q = self._asked()
-        app.append_scoring_event(q, "live", None, "rev-long", (12,), 0.90, 0.94, None, span=(0, 80))
-        app.append_scoring_event(q, "live", None, "rev-out", (12,), 0.90, 0.94, None, span=(20, 30))
+        app.append_scoring_event(
+            q, "live", None, "rev-long", (12,), 0.90, 0.94, None, span=(0, 80)
+        )
+        app.append_scoring_event(
+            q, "live", None, "rev-out", (12,), 0.90, 0.94, None, span=(20, 30)
+        )
         self.assertFalse(app.offer_once_heard([q]))
         self.assertFalse(q.early_answer)
         self.assertEqual(q.status, "open")
@@ -1016,18 +1179,29 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
     def test_scope_gate_reply_is_logged(self):
         s, q = self._asked()
         q.windows = [[0, 12]]
-        apply_scores([q], {"1": (0.80, None), "1/scope": (0.10, None)}, {"1": "a"}, app.limits, [4, 5])
+        apply_scores(
+            [q],
+            {"1": (0.80, None), "1/scope": (0.10, None)},
+            {"1": "a"},
+            app.limits,
+            [4, 5],
+        )
         self.assertEqual(q.raw_best, 0.80)
         self.assertEqual(q.scope_best, 0.10)
         self.assertEqual(q.status, "open")
         self.assertFalse(q.decision_support)
-        match = [event for event in s.scoring_events if event.score == 0.80 and event.scope == 0.10]
+        match = [
+            event
+            for event in s.scoring_events
+            if event.score == 0.80 and event.scope == 0.10
+        ]
         self.assertEqual(len(match), 1)
         self.assertFalse(app.offer_once_heard([q]))
         self.assertFalse(q.early_answer)
 
     def test_latest_talk_after_the_ask_logs_a_complete_reply(self):
         from callcoach.jev import answers_by_name
+
         s, q = self._asked()
         window = s.lines[4:8]
         rev = app.revision(window)
@@ -1037,7 +1211,11 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(q.raw_best, 0.90)
         self.assertEqual(q.scope_best, 0.94)
         self.assertEqual(q.status, "open")
-        match = [event for event in s.scoring_events if event.score == 0.90 and event.scope == 0.94]
+        match = [
+            event
+            for event in s.scoring_events
+            if event.score == 0.90 and event.scope == 0.94
+        ]
         self.assertEqual(len(match), 1)
         self.assertNotIn(match[0].id, q.decision_support or [])
         self.assertTrue(app.offer_once_heard([q]))
@@ -1046,6 +1224,7 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
 
     def test_outside_reply_is_logged(self):
         from callcoach.jev import answers_by_name
+
         s, q = self._asked()
         q.windows = [[0, 3]]
         lines = s.lines[3:6]
@@ -1055,7 +1234,11 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(app.apply_outside(rev, lines, [q]))
         self.assertEqual(q.raw_best, 0.50)
         self.assertFalse(q.early_answer)
-        match = [event for event in s.scoring_events if event.score == 0.50 and event.scope == 0.90]
+        match = [
+            event
+            for event in s.scoring_events
+            if event.score == 0.50 and event.scope == 0.90
+        ]
         self.assertEqual(len(match), 1)
         self.assertTrue(app.offer_once_heard([q]))
         self.assertTrue(q.early_answer)
@@ -1063,7 +1246,9 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
 
     def test_aggregated_final_dict_does_not_feed_raw_best(self):
         _s, q = self._asked()
-        apply_final_scores([q], {"1": (0.90, None), "1/scope": (0.94, None)}, app.limits)
+        apply_final_scores(
+            [q], {"1": (0.90, None), "1/scope": (0.94, None)}, app.limits
+        )
         self.assertIsNone(q.raw_best)
         self.assertIsNone(q.scope_best)
         self.assertEqual(app.session.scoring_events, [])
@@ -1072,7 +1257,10 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
 
     async def _final_split(self, own, whole, outside):
         s = session()
-        s.lines = [turn(i, "You" if i in (0, 3) else "Them", f"Turn {i} about the plan.") for i in range(6)]
+        s.lines = [
+            turn(i, "You" if i in (0, 3) else "Them", f"Turn {i} about the plan.")
+            for i in range(6)
+        ]
         app.mark_asked("1", s.lines[0])
         app.mark_asked("4", s.lines[3])
 
@@ -1098,10 +1286,15 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
     async def test_final_outside_and_whole_call_reply_is_logged(self):
         s = await self._final_split((0.42, 0.94), (0.90, 0.94), (0.90, 0.94))
         q = s.questions[0]
-        match = [event for event in s.scoring_events
-                 if event.key == "1" and event.score == 0.90 and event.scope == 0.94]
+        match = [
+            event
+            for event in s.scoring_events
+            if event.key == "1" and event.score == 0.90 and event.scope == 0.94
+        ]
         self.assertGreaterEqual(len(match), 1)
-        self.assertTrue(all(event.id not in (q.decision_support or []) for event in match))
+        self.assertTrue(
+            all(event.id not in (q.decision_support or []) for event in match)
+        )
         self.assertEqual(q.status, "open")
         self.assertTrue(q.early_answer)
         self.assertNotEqual(q.decided_by, "jev at stop")
@@ -1111,9 +1304,24 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
         q = s.questions[0]
         self.assertEqual(q.raw_best, 0.90)
         self.assertEqual(q.scope_best, 0.94)
-        self.assertFalse(any(event.score == 0.90 and event.scope == 0.94 for event in s.scoring_events))
-        self.assertTrue(any(event.score == 0.90 and event.scope == 0.10 for event in s.scoring_events))
-        self.assertTrue(any(event.score == 0.20 and event.scope == 0.94 for event in s.scoring_events))
+        self.assertFalse(
+            any(
+                event.score == 0.90 and event.scope == 0.94
+                for event in s.scoring_events
+            )
+        )
+        self.assertTrue(
+            any(
+                event.score == 0.90 and event.scope == 0.10
+                for event in s.scoring_events
+            )
+        )
+        self.assertTrue(
+            any(
+                event.score == 0.20 and event.scope == 0.94
+                for event in s.scoring_events
+            )
+        )
         self.assertFalse(q.early_answer)
         self.assertEqual(q.status, "open")
 
@@ -1156,8 +1364,13 @@ class OnceHeardTests(unittest.IsolatedAsyncioTestCase):
 
     def test_offer_sources_default_without_being_stored(self):
         from callcoach.questions import Followup
-        loaded = app.item_from_record({"text": "Who owns the weekly plan?", "number": 1}, Question)
-        follow = app.item_from_record({"text": "What did you mean by that?", "key_": "1.1"}, Followup)
+
+        loaded = app.item_from_record(
+            {"text": "Who owns the weekly plan?", "number": 1}, Question
+        )
+        follow = app.item_from_record(
+            {"text": "What did you mean by that?", "key_": "1.1"}, Followup
+        )
         fresh = Question(text="Where should the next workshop be held?", number=4)
         for item in (loaded, follow, fresh):
             self.assertFalse(item.late_answer)

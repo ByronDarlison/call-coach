@@ -46,22 +46,44 @@ class StartPageTests(unittest.IsolatedAsyncioTestCase):
         self.client_folder.mkdir()
         (self.client_folder / "example-co.md").write_text(CLIENT)
         (self.client_folder / "other-co.md").write_text(
-            CLIENT.replace("# Example Co", "# Other Co").replace("revised notes", "other notes"))
+            CLIENT.replace("# Example Co", "# Other Co").replace(
+                "revised notes", "other notes"
+            )
+        )
         self.questions = folder / "planning-call.md"
         self.questions.write_text(PLAIN)
         for change in (
             patch.dict(os.environ, {"CALL_COACH_CLIENTS_DIR": str(self.client_folder)}),
-            patch.multiple(store, SUPPORT=self.support, CALLS=self.support / "calls",
-                           CALLS_INDEX=self.support / "calls.json"),
-            patch.object(security, "TOKEN_FILES", {key: self.support / key for key in ("owner", "coach")}),
-            patch.multiple(app, session=app.Session(), pipeline=None, jev=None, tasks={}, review_tasks={}, stop_task=None),
+            patch.multiple(
+                store,
+                SUPPORT=self.support,
+                CALLS=self.support / "calls",
+                CALLS_INDEX=self.support / "calls.json",
+            ),
+            patch.object(
+                security,
+                "TOKEN_FILES",
+                {key: self.support / key for key in ("owner", "coach")},
+            ),
+            patch.multiple(
+                app,
+                session=app.Session(),
+                pipeline=None,
+                jev=None,
+                tasks={},
+                review_tasks={},
+                stop_task=None,
+            ),
             patch.dict(app.config, {"dev": True}, clear=True),
         ):
             change.start()
             self.addCleanup(change.stop)
         self.owner = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=security.Guard(app.mcp.streamable_http_app(), 4800)),
-            base_url="http://127.0.0.1:4800")
+            transport=httpx.ASGITransport(
+                app=security.Guard(app.mcp.streamable_http_app(), 4800)
+            ),
+            base_url="http://127.0.0.1:4800",
+        )
         self.addAsyncCleanup(self.owner.aclose)
         self.headers = {"X-Call-Coach": "1", "Origin": "http://127.0.0.1:4800"}
         self.owner.cookies.set(security.COOKIE, security.page_cookie(security.token()))
@@ -82,20 +104,30 @@ class StartPageTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(app.start_client_ready("example-co"))
         prep = await self.good("actions/client", client="example-co", participant="")
         self.assertEqual(prep["client"], "example-co")
-        self.assertEqual([item["text"] for item in prep["prior"]], ["Send the revised notes"])
+        self.assertEqual(
+            [item["text"] for item in prep["prior"]], ["Send the revised notes"]
+        )
         ident = prep["prior"][0]["id"]
         self.assertEqual(await self.good("actions/raise", ids=[ident]), [ident])
-        updated = await self.good("actions/client", client="example-co", participant="Pat Lee", mark=2)
+        updated = await self.good(
+            "actions/client", client="example-co", participant="Pat Lee", mark=2
+        )
         self.assertEqual(updated["participant"], "Pat Lee")
         self.assertEqual(updated["chosen"], [ident])
         self.assertTrue(app.start_client_ready("example-co"))
-        stale = await self.good("actions/client", client="example-co", participant="", mark=1)
+        stale = await self.good(
+            "actions/client", client="example-co", participant="", mark=1
+        )
         self.assertEqual(stale["participant"], "Pat Lee")
         self.assertEqual(stale["chosen"], [ident])
-        switched = await self.good("actions/client", client="other-co", participant="Pat Lee")
+        switched = await self.good(
+            "actions/client", client="other-co", participant="Pat Lee"
+        )
         self.assertEqual(switched["client"], "other-co")
         self.assertEqual(switched["chosen"], [])
-        self.assertEqual([item["text"] for item in switched["prior"]], ["Send the other notes"])
+        self.assertEqual(
+            [item["text"] for item in switched["prior"]], ["Send the other notes"]
+        )
         page = (await self.owner.get("/")).text
         script = (await self.owner.get("/static/actions.js")).text
         self.assertNotIn("Confirm client", page)
@@ -114,11 +146,16 @@ class StartPageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(question.intro, ["Open with the goal."])
         self.assertNotIn("Compiled:", question.text)
         prep = await self.good("actions/client", client="example-co")
-        self.assertEqual([item["text"] for item in prep["prior"]], ["Send the revised notes"])
+        self.assertEqual(
+            [item["text"] for item in prep["prior"]], ["Send the revised notes"]
+        )
         self.assertEqual(prep["chosen"], [])
         self.assertTrue(app.start_client_ready("example-co"))
-        self.assertFalse(closeout.compiled_file(
-            "# Planning call\n\n- What should change next quarter?\nCompiled: later\n"))
+        self.assertFalse(
+            closeout.compiled_file(
+                "# Planning call\n\n- What should change next quarter?\nCompiled: later\n"
+            )
+        )
         self.questions.write_text(PLAIN)
         app.load_questions(self.questions)
         self.assertFalse(app.browser_actions()["compiled"])
@@ -131,7 +168,9 @@ class StartPageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_disabled_start_names_the_first_missing_requirement(self):
         page = (await self.owner.get("/")).text
-        note = page.split("function startNote(s)", 1)[1].split("function renderHeader", 1)[0]
+        note = page.split("function startNote(s)", 1)[1].split(
+            "function renderHeader", 1
+        )[0]
         sentences = (
             "Choose questions first",
             "Choose a client or No client",
@@ -143,4 +182,4 @@ class StartPageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('s.state === "save_failed"', note)
         self.assertIn("Use headphones. Call Coach never stops a call by itself.", note)
         self.assertIn('id="start-note"', page)
-        self.assertIn("$(\"start-note\").textContent = startNote(s);", page)
+        self.assertIn('$("start-note").textContent = startNote(s);', page)

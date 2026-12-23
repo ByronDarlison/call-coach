@@ -28,10 +28,12 @@ class AnswerBeforeQuestionTests(unittest.IsolatedAsyncioTestCase):
     def call(self):
         s = session()
         # Question 1 is answered; then question 3 is asked; Them's next words are about something else.
-        s.lines = [line(0, "You", "Who decides who goes, you or your team leaders?"),
-                   line(1, "Them", "I decide, every single time."),
-                   line(2, "You", "Who should be in the room for the planning day?"),
-                   line(3, "Them", "Let me think about the weather first.")]
+        s.lines = [
+            line(0, "You", "Who decides who goes, you or your team leaders?"),
+            line(1, "Them", "I decide, every single time."),
+            line(2, "You", "Who should be in the room for the planning day?"),
+            line(3, "Them", "Let me think about the weather first."),
+        ]
         app.mark_asked("1", s.lines[0])
         app.mark_asked("3", s.lines[2])
         return s
@@ -39,8 +41,12 @@ class AnswerBeforeQuestionTests(unittest.IsolatedAsyncioTestCase):
     def test_the_previous_answer_is_not_evidence_for_the_next_question(self):
         s = self.call()
         q3 = s.questions[2]
-        ids = [l["id"] for l in app.evidence_lines(app.stretch_start(q3), q3.stretch_end)]
-        self.assertEqual(ids, [2, 3])  # before the fix: [1, 2, 3], the answer to question 1 included
+        ids = [
+            l["id"] for l in app.evidence_lines(app.stretch_start(q3), q3.stretch_end)
+        ]
+        self.assertEqual(
+            ids, [2, 3]
+        )  # before the fix: [1, 2, 3], the answer to question 1 included
 
     def test_the_interviewers_own_lead_in_is_kept(self):
         s = self.call()
@@ -49,7 +55,13 @@ class AnswerBeforeQuestionTests(unittest.IsolatedAsyncioTestCase):
             l["id"] = n
         app.mark_asked("3", s.lines[3])
         q3 = s.questions[2]
-        self.assertEqual([l["id"] for l in app.evidence_lines(app.stretch_start(q3), q3.stretch_end)], [2, 3, 4])
+        self.assertEqual(
+            [
+                l["id"]
+                for l in app.evidence_lines(app.stretch_start(q3), q3.stretch_end)
+            ],
+            [2, 3, 4],
+        )
 
     async def test_no_live_tick_from_an_answer_given_just_before_the_question(self):
         s = self.call()
@@ -58,15 +70,21 @@ class AnswerBeforeQuestionTests(unittest.IsolatedAsyncioTestCase):
         jev.needs_line = 1
         for now in (100.0, 112.0, 124.0, 136.0):
             await app.score_pass(now=now)
-        self.assertTrue(s.questions[0].answered)  # question 1's own stretch holds its answer
-        self.assertFalse(s.questions[2].answered)  # before the fix: ticked on question 1's answer
+        self.assertTrue(
+            s.questions[0].answered
+        )  # question 1's own stretch holds its answer
+        self.assertFalse(
+            s.questions[2].answered
+        )  # before the fix: ticked on question 1's answer
 
     async def test_stop_credits_an_earlier_answer_and_labels_it(self):
         s = self.call()
         app.jev = AnswerIn(1)
         await app.final_scores()
         q3 = s.questions[2]
-        self.assertEqual(q3.status, "open")  # the earlier answer is outside question 3's own window
+        self.assertEqual(
+            q3.status, "open"
+        )  # the earlier answer is outside question 3's own window
         self.assertTrue(q3.early_answer)
         self.assertNotIn(1, q3.decision_lines)
 
