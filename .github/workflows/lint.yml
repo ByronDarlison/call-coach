@@ -38,5 +38,5 @@ jobs:
 
       - name: Prove planted faults fail
         run: |
-          python3 -m pip install pytest==8.4.2
+          python3 -m pip install pytest==9.0.3
           python3 -m pytest -q -s tests/lint/test_lint_planted_faults.py
